@@ -998,6 +998,65 @@ func jsonKey(s string) string {
 	return string(b)
 }
 
+// FindDocs executa Mango _find (best-effort; pode exigir índice no CouchDB).
+func (s *Service) FindDocs(db string, selector map[string]any, limit, skip int) ([]DocRow, error) {
+	if limit <= 0 {
+		limit = 25
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	if skip < 0 {
+		skip = 0
+	}
+	payload := map[string]any{
+		"selector": selector,
+		"limit":    limit,
+	}
+	if skip > 0 {
+		payload["skip"] = skip
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	client := s.httpClientList()
+	url := s.BaseURL() + "/" + db + "/_find"
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	s.authRequest(req)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("POST %s/_find: HTTP %d %s", db, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var parsed struct {
+		Docs []json.RawMessage `json:"docs"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, err
+	}
+	out := make([]DocRow, 0, len(parsed.Docs))
+	for _, rawDoc := range parsed.Docs {
+		var meta struct {
+			ID  string `json:"_id"`
+			Rev string `json:"_rev"`
+		}
+		if json.Unmarshal(rawDoc, &meta) != nil || strings.HasPrefix(meta.ID, "_") {
+			continue
+		}
+		out = append(out, DocRow{ID: meta.ID, Rev: meta.Rev, Doc: rawDoc})
+	}
+	return out, nil
+}
+
 // DeleteDoc remove um documento pelo ID e rev.
 func (s *Service) DeleteDoc(db, docID, rev string) error {
 	client := s.httpClient()

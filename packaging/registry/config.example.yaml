@@ -1,0 +1,28 @@
+# BuscaLogo Registry — defaults do nó seed
+# API dual-stack na mesh (Agents pedem CA em http://[ygg]:9970).
+
+node:
+  name: BuscaLogo Registry
+
+api:
+  listen: "0.0.0.0:9970"
+
+web:
+  external_listen: true
+
+yggdrasil:
+  enabled: true
+  mode: own
+
+dns:
+  enabled: true
+
+couchdb:
+  enabled: false
+
+scraper:
+  enabled: false
+
+update:
+  enabled: true
+  check_interval_hours: 6

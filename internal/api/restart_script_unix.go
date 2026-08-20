@@ -14,8 +14,11 @@ import (
 )
 
 func scheduleDaemonRestart(daemon string, buf *logx.Buffer) error {
+	if paths.IsRegistryDebInstall() {
+		return scheduleSystemdUnitRestart("buscalogo-registry.service", buf)
+	}
 	if paths.IsAgentServerDebInstall() {
-		return scheduleSystemdAgentRestart(buf)
+		return scheduleSystemdUnitRestart("buscalogo-agent.service", buf)
 	}
 	home, err := paths.Home()
 	if err != nil {
@@ -52,35 +55,39 @@ exec "$DAEMON" --no-tray
 	return nil
 }
 
-func scheduleSystemdAgentRestart(buf *logx.Buffer) error {
+func scheduleSystemdUnitRestart(unit string, buf *logx.Buffer) error {
 	systemctl, err := exec.LookPath("systemctl")
 	if err != nil {
 		return fmt.Errorf("systemctl: %w", err)
 	}
-	script := `#!/bin/sh
-sleep 2
-systemctl restart buscalogo-agent.service
-`
 	home, err := paths.Home()
 	if err != nil {
 		return err
 	}
 	scriptPath := filepath.Join(home, "restart-agent.sh")
+	script := fmt.Sprintf(`#!/bin/sh
+# Gerado pelo BuscaLogo — reinício via systemd (%s)
+sleep 2
+exec %s restart %s
+`, unit, systemctl, unit)
 	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
 		return err
 	}
 	cmd := exec.Command("sh", scriptPath)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
-		// Fallback direto
-		cmd = exec.Command(systemctl, "restart", "buscalogo-agent.service")
+		cmd = exec.Command(systemctl, "restart", unit)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		if err2 := cmd.Start(); err2 != nil {
 			return err
 		}
 	}
-	buf.Infof("api", "reinício systemd agendado (buscalogo-agent.service)")
+	buf.Infof("api", "reinício systemd agendado (%s)", unit)
 	return nil
+}
+
+func scheduleSystemdAgentRestart(buf *logx.Buffer) error {
+	return scheduleSystemdUnitRestart("buscalogo-agent.service", buf)
 }
 
 func reexecDaemon(daemon string, args, env []string) error {

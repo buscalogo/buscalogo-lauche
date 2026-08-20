@@ -20,6 +20,7 @@ import (
 	"buscalogo-agent/internal/logx"
 	"buscalogo-agent/internal/p2pdomain"
 	"buscalogo-agent/internal/paths"
+	"buscalogo-agent/internal/singleinstance"
 	"buscalogo-agent/internal/sites"
 	"buscalogo-agent/internal/store"
 	"buscalogo-agent/internal/update"
@@ -33,6 +34,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("home: %v", err)
 	}
+	unlock, err := singleinstance.Lock(home)
+	if err != nil {
+		log.Fatalf("instância: %v — pare o outro processo (systemctl status buscalogo-registry) antes de iniciar de novo", err)
+	}
+	defer unlock()
 
 	cfg, err := config.Load()
 	if err != nil {

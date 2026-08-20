@@ -274,11 +274,52 @@ func (st *SQLiteStore) list(limit int, full bool) ([]StoredDoc, error) {
 }
 
 func (st *SQLiteStore) Search(query, queryID, peerID string, limit int) ([]SearchHit, error) {
-	docs, err := st.ListResultsFull(100)
+	terms := prepareSearchTerms(query)
+	if len(terms) == 0 {
+		return nil, nil
+	}
+	docs, err := st.searchCandidatesSQL(terms, searchCandidateCap(limit))
 	if err != nil {
 		return nil, err
 	}
 	return rankSearchDocs(docs, query, queryID, peerID, limit), nil
+}
+
+func (st *SQLiteStore) searchCandidatesSQL(terms []string, cap int) ([]StoredDoc, error) {
+	if len(terms) == 0 {
+		return nil, nil
+	}
+	if cap <= 0 {
+		cap = searchCandidateMin
+	}
+	if cap > searchCandidateMax {
+		cap = searchCandidateMax
+	}
+	var conditions []string
+	var args []any
+	for _, term := range terms {
+		like := "%" + term + "%"
+		conditions = append(conditions,
+			`(lower(title) LIKE ? OR lower(description) LIKE ? OR lower(text) LIKE ? OR lower(terms_json) LIKE ?)`)
+		args = append(args, like, like, like, like)
+	}
+	q := `SELECT ` + pageSelectCols + ` FROM pages WHERE ` + strings.Join(conditions, " AND ") +
+		` ORDER BY updated_at DESC LIMIT ?`
+	args = append(args, cap)
+	rows, err := st.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]StoredDoc, 0, cap)
+	for rows.Next() {
+		doc, err := st.scanPage(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, doc)
+	}
+	return out, rows.Err()
 }
 
 func (st *SQLiteStore) Lookup(rawURL string) (LookupResult, error) {

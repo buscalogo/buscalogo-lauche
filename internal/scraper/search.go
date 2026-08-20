@@ -119,11 +119,44 @@ func calculateRelevance(doc StoredDoc, terms []string) relevanceScore {
 }
 
 func (st *Store) Search(query, queryID, peerID string, limit int) ([]SearchHit, error) {
-	docs, err := st.ListResultsFull(100)
+	terms := prepareSearchTerms(query)
+	if len(terms) == 0 {
+		return nil, nil
+	}
+	docs, err := st.searchAllHostDBs(terms, limit)
 	if err != nil {
 		return nil, err
 	}
 	return rankSearchDocs(docs, query, queryID, peerID, limit), nil
+}
+
+func mangoSelectorForTerms(terms []string) map[string]any {
+	if len(terms) == 0 {
+		return nil
+	}
+	clauses := make([]map[string]any, 0, len(terms))
+	for _, term := range terms {
+		re := "(?i).*" + regexp.QuoteMeta(term) + ".*"
+		clauses = append(clauses, map[string]any{
+			"$or": []map[string]any{
+				{"terms": term},
+				{"title": map[string]any{"$regex": re}},
+				{"description": map[string]any{"$regex": re}},
+				{"text": map[string]any{"$regex": re}},
+			},
+		})
+	}
+	sel := map[string]any{
+		"doc_type": map[string]any{
+			"$in": []string{"enhanced_scraping_result", "scraping_result"},
+		},
+	}
+	if len(clauses) == 1 {
+		sel["$or"] = clauses[0]["$or"]
+	} else {
+		sel["$and"] = clauses
+	}
+	return sel
 }
 
 func rankSearchDocs(docs []StoredDoc, query, queryID, peerID string, limit int) []SearchHit {

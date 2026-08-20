@@ -446,6 +446,11 @@ func (s *Service) Start() error {
 	if err := process.KillExistingByBinary(s.buf, "yggdrasil", binary); err != nil {
 		s.buf.Warnf("yggdrasil", "limpeza de processos antigos: %v", err)
 	}
+	// Outro home BuscaLogo com a mesma chave (ex.: ~/.buscalogo vs /var/lib/…)
+	// deixa dois TUN com o mesmo IPv6 e o TCP na mesh morre.
+	if err := process.KillBuscaLogoYggOrphans(s.buf); err != nil {
+		s.buf.Warnf("yggdrasil", "limpeza de ygg órfãos: %v", err)
+	}
 	if err := cleanupAdminSocket(s.buf); err != nil {
 		s.buf.Warnf("yggdrasil", "falha ao limpar socket admin: %v", err)
 	}
@@ -463,6 +468,9 @@ func (s *Service) Start() error {
 				binary, _ := s.BinaryPath()
 				if err := process.KillExistingByBinary(s.buf, "yggdrasil", binary); err != nil {
 					s.buf.Warnf("yggdrasil", "PreStart: limpeza de processos: %v", err)
+				}
+				if err := process.KillBuscaLogoYggOrphans(s.buf); err != nil {
+					s.buf.Warnf("yggdrasil", "PreStart: limpeza de órfãos: %v", err)
 				}
 				return cleanupAdminSocket(s.buf)
 			},

@@ -89,6 +89,55 @@ func KillExistingByBinary(buf *logx.Buffer, name, binary string) error {
 	return nil
 }
 
+// KillBuscaLogoYggOrphans mata yggdrasil embutidos de outros homes BuscaLogo
+// (ex.: /root/.buscalogo vs /var/lib/buscalogo-registry) que compartilhariam a
+// mesma chave/IPv6 e quebrariam TCP na mesh.
+func KillBuscaLogoYggOrphans(buf *logx.Buffer) error {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return err
+	}
+	self := os.Getpid()
+	killed := 0
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		if pid == self || ppidOf(pid) == self {
+			continue
+		}
+		cmdline, err := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
+		if err != nil {
+			continue
+		}
+		cmd := strings.ReplaceAll(string(cmdline), "\x00", " ")
+		if !strings.Contains(cmd, "yggdrasil") || !strings.Contains(cmd, "-useconffile") {
+			continue
+		}
+		if !strings.Contains(cmd, "buscalogo") {
+			continue
+		}
+		if buf != nil {
+			buf.Warnf("yggdrasil", "matando ygg órfão de outro home %d: %s", pid, cmd)
+		}
+		if err := KillProcess(pid); err != nil {
+			if buf != nil {
+				buf.Warnf("yggdrasil", "falha ao matar órfão %d: %v", pid, err)
+			}
+		} else {
+			killed++
+		}
+	}
+	if killed > 0 {
+		time.Sleep(500 * time.Millisecond)
+	}
+	return nil
+}
+
 func ppidOf(pid int) int {
 	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
 	if err != nil {

@@ -35,3 +35,8 @@ func setSpawnSysProcAttr(cmd *exec.Cmd) {
 func KillExistingByBinary(_ *logx.Buffer, _, _ string) error {
 	return nil
 }
+
+// KillBuscaLogoYggOrphans is a no-op on Windows.
+func KillBuscaLogoYggOrphans(_ *logx.Buffer) error {
+	return nil
+}
