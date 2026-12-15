@@ -16,10 +16,28 @@ type badgerStore struct {
 
 // OpenBadger abre (ou cria) o registro em path.
 func OpenBadger(path string) (Store, error) {
-	if err := os.MkdirAll(path, 0o755); err != nil {
+	return openBadger(badger.DefaultOptions(path))
+}
+
+// OpenBadgerCompact abre o registro para quem só consulta a rede. O padrão do Badger reserva
+// um arquivo de 2 GB (no NTFS, espaço de verdade) e 64 MB de memória por tabela; o ledger
+// inteiro cabe em poucos MB.
+func OpenBadgerCompact(path string) (Store, error) {
+	return openBadger(badger.DefaultOptions(path).
+		WithValueLogFileSize(8 << 20).
+		WithMemTableSize(4 << 20).
+		WithValueThreshold(64 << 10).
+		WithNumMemtables(2).
+		WithBlockCacheSize(4 << 20).
+		WithIndexCacheSize(2 << 20).
+		WithNumCompactors(2))
+}
+
+func openBadger(opts badger.Options) (Store, error) {
+	if err := os.MkdirAll(opts.Dir, 0o755); err != nil {
 		return nil, err
 	}
-	opts := badger.DefaultOptions(path).WithLogger(nil)
+	opts = opts.WithLogger(nil)
 	db, err := badger.Open(opts)
 	if err != nil {
 		return nil, err

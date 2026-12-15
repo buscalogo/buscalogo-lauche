@@ -1,0 +1,16 @@
+#!/bin/bash
+set -e
+DIR=/opt/buscalogo-dns
+HOME_DATA=/var/lib/buscalogo-dns
+
+if [ "$1" = "remove" ] || [ "$1" = "upgrade" ] || [ "$1" = "deconfigure" ]; then
+	if command -v systemctl >/dev/null 2>&1; then
+		systemctl stop buscalogo-dns.service >/dev/null 2>&1 || true
+	fi
+fi
+# Na remoção (não em upgrade) devolve o DNS do sistema e tira a CA: o computador não pode
+# ficar apontando para um resolver que deixou de existir.
+if [ "$1" = "remove" ] && [ -x "$DIR/buscalogo-dnsd" ]; then
+	BUSCALOGO_HOME="$HOME_DATA" "$DIR/buscalogo-dnsd" -system-teardown || true
+fi
+#DEBHELPER#

@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"image/png"
 	"runtime"
+	"strings"
 	"testing"
 
 	"buscalogo-agent/assets"
@@ -71,5 +72,28 @@ func assertICO(t *testing.T, data []byte, size int) {
 	}
 	if data[22] != 0x28 {
 		t.Fatalf("DIB sem BITMAPINFOHEADER (esperado 0x28), got 0x%02x", data[22])
+	}
+}
+
+func TestDNSClientHeadline(t *testing.T) {
+	cases := []struct {
+		ygg, dns  bool
+		addr, mode string
+		domains   int
+		connected bool
+		contains  string
+	}{
+		{false, true, "", "system", 0, false, "Parado"},
+		{true, true, "", "system", 0, false, "Conectando"},
+		{true, false, "200::1", "system", 5, false, "Com problema"},
+		{true, true, "200::1", "local", 5, false, "Desligado"},
+		{true, true, "200::1", "system", 0, true, "buscando sites"},
+		{true, true, "200::1", "system", 24, true, "24 sites"},
+	}
+	for _, c := range cases {
+		text, connected := DNSClientHeadline(c.ygg, c.dns, c.addr, c.mode, c.domains)
+		if connected != c.connected || !strings.Contains(text, c.contains) {
+			t.Errorf("%+v → %q connected=%v", c, text, connected)
+		}
 	}
 }

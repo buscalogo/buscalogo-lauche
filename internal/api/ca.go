@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"time"
 
 	"buscalogo-agent/internal/ca"
@@ -52,6 +53,10 @@ func (s *Server) handleCAStatus(w http.ResponseWriter, r *http.Request) {
 		if pem, err := s.rootCAPEM(); err == nil && len(pem) > 0 {
 			out["root_available"] = true
 		}
+	}
+	if s.profile == ProfileDNS && os.Geteuid() == 0 /* -1 no Windows, onde basta o repositório do sistema */ {
+		// Serviço do sistema: navegadores/apps são de cada usuário e o app desktop cuida deles.
+		out["user_trust_external"] = true
 	}
 	if s.sites != nil {
 		running, port, errMsg, mode := s.sites.TLSStatus()
@@ -145,6 +150,10 @@ func (s *Server) handleCAInstallTrust(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, "rootCA.pem indisponível — sincronize com um registry ou reinstale o Agent")
 		return
 	}
+	// Pedido explícito do usuário: instala o certutil da distro se faltar (NSS dos navegadores).
+	if err := ca.EnsureCertutil(s.buf); err != nil {
+		s.buf.Warnf("ca", "certutil: %v", err)
+	}
 	sysErr := ca.InstallSystemTrust(s.buf, pemBytes)
 	user, userErr := ca.InstallUserTrust(s.buf, pemBytes)
 	if sysErr != nil && userErr != nil && len(user.Browsers) == 0 && len(user.Apps) == 0 {
@@ -216,7 +225,17 @@ func (s *Server) rootCAPEM() ([]byte, error) {
 			return b, nil
 		}
 	}
+	if s.rootPEM != nil {
+		if b := s.rootPEM(); len(b) > 0 {
+			return b, nil
+		}
+	}
 	return nil, errNoRoot
+}
+
+// SetRootProvider define de onde vem a rootCA pública em perfis sem sites (buscalogo-dns).
+func (s *Server) SetRootProvider(fn func() []byte) {
+	s.rootPEM = fn
 }
 
 type noRootError struct{}

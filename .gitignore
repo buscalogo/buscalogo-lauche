@@ -2,6 +2,7 @@
 
 # --- Build Go ---
 /buscalogo-agent
+/buscalogo-dns
 buscalogo-agent
 /agent
 agent
@@ -34,6 +35,10 @@ assets/windows/wintun.dll
 # --- Pacotes de distribuição (make dist / make deb) ---
 dist/buscalogo-agent/
 dist/buscalogo-agent-win/
+dist/buscalogo-dns/
+dist/buscalogo-dns-windows/
+dist/cache/
+*.syso
 dist/msi-stage/
 dist/deb/
 dist/deb-registry-*/

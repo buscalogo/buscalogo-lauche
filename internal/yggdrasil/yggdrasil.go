@@ -2,6 +2,7 @@ package yggdrasil
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -49,6 +50,9 @@ func (s *Service) BinaryPath() (string, error) {
 				return candidate, nil
 			}
 		}
+		if p := besideExecutable("yggdrasil.exe"); p != "" {
+			return p, nil
+		}
 		bin, err := paths.Bin()
 		if err != nil {
 			return "", err
@@ -59,6 +63,28 @@ func (s *Service) BinaryPath() (string, error) {
 		return "", fmt.Errorf("binário %s não encontrado (embuta com 'make assets')", binaryName)
 	}
 }
+
+// besideExecutable procura um arquivo ao lado do próprio executável. Só no Windows, onde o
+// cliente leve instala o yggdrasil.exe em Program Files (gravável só por administrador).
+func besideExecutable(name string) string {
+	if runtime.GOOS != "windows" {
+		return ""
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	p := filepath.Join(filepath.Dir(exe), name)
+	if st, err := os.Stat(p); err != nil || st.IsDir() {
+		return ""
+	}
+	return p
+}
+
+// EmergencyKeyDisabled desliga a cópia da chave fora do diretório de dados. Quem só usa a
+// rede não hospeda nada no seu IPv6, então a identidade é descartável e a desinstalação
+// não pode deixar uma chave privada para trás.
+var EmergencyKeyDisabled bool
 
 func (s *Service) ConfPath() (string, error) {
 	data, err := paths.Data()
@@ -80,6 +106,9 @@ func backupConfPath() (string, error) {
 // emergencyKeyPath retorna o caminho do backup de emergência da chave privada.
 // Fica em ~/.config/buscalogo/ — fora do data dir, sobrevive a rm -rf ~/.buscalogo.
 func emergencyKeyPath() (string, error) {
+	if EmergencyKeyDisabled {
+		return "", errors.New("chave de emergência desativada")
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
@@ -409,6 +438,9 @@ func (s *Service) ensureWintun(binDir string) error {
 		return nil
 	}
 	if !assets.Has("wintun.dll") {
+		if st, err := os.Stat(filepath.Join(binDir, "wintun.dll")); err == nil && !st.IsDir() {
+			return nil // instalado ao lado do yggdrasil.exe
+		}
 		return fmt.Errorf("wintun.dll não embutido — rode scripts/fetch-windows-assets.sh e rebuild")
 	}
 	path, err := assets.Ensure("wintun.dll", binDir)

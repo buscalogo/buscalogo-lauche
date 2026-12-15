@@ -8,11 +8,15 @@ import (
 	"strings"
 )
 
-// machineInstallDataDir returns ProgramData\BuscaLogo when the binary lives under Program Files\BuscaLogo.
+// machineInstallDataDir devolve a pasta em ProgramData correspondente ao produto instalado em Program Files.
 func machineInstallDataDir(exe string) (string, bool) {
 	dir := filepath.Clean(filepath.Dir(exe))
 	base := strings.ToLower(filepath.Base(dir))
-	if base != "buscalogo" {
+	dataName, ok := map[string]string{
+		"buscalogo":     "BuscaLogo",     // Agent completo
+		"buscalogo dns": "BuscaLogo DNS", // cliente leve
+	}[base]
+	if !ok {
 		return "", false
 	}
 	parent := strings.ToLower(filepath.Base(filepath.Dir(dir)))
@@ -23,7 +27,7 @@ func machineInstallDataDir(exe string) (string, bool) {
 	if pd == "" {
 		pd = `C:\ProgramData`
 	}
-	return filepath.Join(pd, "BuscaLogo"), true
+	return filepath.Join(pd, dataName), true
 }
 
 // IsProgramFilesInstall reports whether this binary is under Program Files\BuscaLogo.

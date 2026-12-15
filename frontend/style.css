@@ -710,3 +710,19 @@ footer a { color: var(--accent); text-decoration: none; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ===== BuscaLogo DNS: tela única para o usuário final ===== */
+#dns-home { max-width: 520px; margin: 0 auto; padding: 48px 24px 28px; text-align: center; }
+#dns-home h2 { margin: 18px 0 8px; font-size: 26px; letter-spacing: -0.4px; }
+#dns-home p { margin: 0 auto 26px; font-size: 16px; color: var(--muted); min-height: 48px; }
+.dns-home-dot { width: 72px; height: 72px; margin: 0 auto; border-radius: 50%; display: grid; place-items: center; font-size: 34px; font-weight: 700; color: #fff; background: var(--amber); }
+.dns-home-dot::after { content: "…"; }
+.dns-home-dot[data-state="ok"] { background: var(--green); }
+.dns-home-dot[data-state="ok"]::after { content: "✓"; }
+.dns-home-dot[data-state="off"] { background: var(--red); }
+.dns-home-dot[data-state="off"]::after { content: "!"; }
+.dns-home-btn { display: block; width: 100%; padding: 14px 18px; margin-bottom: 12px; font-size: 16px; text-align: center; text-decoration: none; }
+.dns-home-link { background: none; border: 0; padding: 10px; font: inherit; font-size: 13px; color: var(--muted); text-decoration: underline; cursor: pointer; }
+body.profile-dns .badges, body.profile-dns #node-name { display: none; }
+body.profile-dns:not(.dns-details) .tabs,
+body.profile-dns:not(.dns-details) main { display: none; }

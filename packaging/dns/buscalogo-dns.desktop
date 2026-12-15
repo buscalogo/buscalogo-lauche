@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=BuscaLogo DNS
+Comment=Acesso à rede BuscaLogo — sites e serviços .bl / .lo
+Exec=/opt/buscalogo-dns/launch.sh
+Icon=/opt/buscalogo-dns/buscalogo-dns.png
+Terminal=false
+Categories=Network;
+StartupWMClass=buscalogo-dns

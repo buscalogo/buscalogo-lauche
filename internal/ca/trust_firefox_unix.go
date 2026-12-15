@@ -72,6 +72,10 @@ func writeFirefoxPolicies(buf systemAppender, polDir, polPath string) error {
 	if raw, err := os.ReadFile(polPath); err == nil && len(raw) > 0 {
 		var existing map[string]any
 		if json.Unmarshal(raw, &existing) == nil && existing != nil {
+			// Já aplicada (ex.: pelo instalador): nada a fazer, e sem pedir senha de novo.
+			if firefoxEnterpriseRootsEnabled(existing) {
+				return nil
+			}
 			merged = mergeFirefoxPolicies(existing)
 		}
 	}
@@ -185,4 +189,12 @@ func firefoxProfileDirs(home string) []string {
 func fileExists(p string) bool {
 	_, err := os.Stat(p)
 	return err == nil
+}
+
+// firefoxEnterpriseRootsEnabled informa se policies.json já manda o Firefox usar a CA do SO.
+func firefoxEnterpriseRootsEnabled(doc map[string]any) bool {
+	pol, _ := doc["policies"].(map[string]any)
+	certs, _ := pol["Certificates"].(map[string]any)
+	on, _ := certs["ImportEnterpriseRoots"].(bool)
+	return on
 }

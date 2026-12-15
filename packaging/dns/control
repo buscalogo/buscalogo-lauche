@@ -1,0 +1,16 @@
+Package: buscalogo-dns
+Version: 0.0.0
+Section: net
+Priority: optional
+Architecture: amd64
+Depends: ca-certificates, libcap2-bin, libnss3-tools, libgtk-3-0, libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37, libayatana-appindicator3-1 | libappindicator3-1
+Conflicts: buscalogo-agent, buscalogo-agent-server
+Maintainer: BuscaLogo <contato@buscalogo.com>
+Description: BuscaLogo DNS — acesso à rede BuscaLogo (.bl / .lo)
+ Cliente base para quem só quer USAR a rede BuscaLogo: resolve os
+ domínios .bl e .lo e abre os sites e serviços da malha, sem conta
+ e sem contribuir com scraping, busca ou hospedagem.
+ Instala um serviço do sistema (malha Yggdrasil + DNS local), aponta
+ o DNS do computador para ele e instala a CA raiz, de modo que os
+ sites abrem em HTTPS logo após a instalação. Inclui ícone na bandeja.
+ Para hospedar sites ou contribuir, use o pacote buscalogo-agent.

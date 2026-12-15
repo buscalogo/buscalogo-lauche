@@ -184,3 +184,25 @@ func TestDefaultP2PEnabledOnFreshInstall(t *testing.T) {
 		t.Fatalf("signaling urls: %v", loaded.P2P.SignalingURLs)
 	}
 }
+
+func TestApplyDNSClientDefaults(t *testing.T) {
+	c := Default()
+	c.Scraper.Enabled = true
+	c.CouchDB.Enabled = true
+	c.DNS.ExternalListen = true
+	if err := c.ApplyDNSClientDefaults(); err != nil {
+		t.Fatal(err)
+	}
+	if c.Scraper.Enabled || c.CouchDB.Enabled || c.P2PEnabled() {
+		t.Errorf("perfil dns não pode contribuir: scraper=%v couch=%v p2p=%v", c.Scraper.Enabled, c.CouchDB.Enabled, c.P2PEnabled())
+	}
+	if !c.Yggdrasil.Enabled || !c.DNS.Enabled || !c.RegistryEnabled() {
+		t.Errorf("perfil dns precisa de mesh + DNS + ledger: ygg=%v dns=%v ledger=%v", c.Yggdrasil.Enabled, c.DNS.Enabled, c.RegistryEnabled())
+	}
+	if c.DNS.ExternalListen || c.Web.ExternalListen || c.Web.TLS.Enabled {
+		t.Errorf("perfil dns não pode expor nada na malha")
+	}
+	if c.API.Listen != "127.0.0.1:9970" {
+		t.Errorf("painel deve ficar em loopback, veio %q", c.API.Listen)
+	}
+}
