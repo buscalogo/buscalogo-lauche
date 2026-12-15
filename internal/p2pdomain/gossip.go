@@ -676,6 +676,30 @@ func (s *Service) discoverAndConnect(ctx context.Context, yggIP string) (peer.ID
 	return pid, nil
 }
 
+// A política de domínios viaja junto com os eventos: basta um nó atualizado para alcançar os
+// outros. Versões antigas ignoram o campo; quem confere a assinatura é o ledger.
+func (s *Service) policyRaw() []byte {
+	if p := s.eng.Policy(); p != nil {
+		return p.Raw()
+	}
+	return nil
+}
+
+func (s *Service) offerPolicy(raw []byte) {
+	if len(raw) == 0 {
+		return
+	}
+	changed, err := s.eng.OfferPolicy(raw)
+	if s.buf == nil {
+		return
+	}
+	if err != nil {
+		s.buf.Warnf("p2pdomain", "política de domínios recusada: %v", err)
+	} else if changed {
+		s.buf.Infof("p2pdomain", "política de domínios %d recebida", s.eng.Policy().Seq)
+	}
+}
+
 func (s *Service) pullSyncCounted(ctx context.Context, pid peer.ID) (int, error) {
 	s.mu.Lock()
 	h := s.host
@@ -698,10 +722,12 @@ func (s *Service) pullSyncCounted(ctx context.Context, pid peer.ID) (int, error)
 		Cmd    string            `json:"cmd"`
 		Count  int               `json:"count"`
 		Events []json.RawMessage `json:"events"`
+		Policy []byte            `json:"policy"`
 	}
 	if err := json.NewDecoder(stream).Decode(&resp); err != nil {
 		return 0, err
 	}
+	s.offerPolicy(resp.Policy)
 	raws := make([][]byte, 0, len(resp.Events))
 	for _, raw := range resp.Events {
 		raws = append(raws, []byte(raw))
@@ -755,6 +781,7 @@ func (s *Service) pushSyncCounted(ctx context.Context, pid peer.ID) (int, error)
 		"cmd":    "push",
 		"count":  len(out),
 		"events": out,
+		"policy": s.policyRaw(),
 	}); err != nil {
 		return 0, err
 	}
@@ -781,10 +808,12 @@ func (s *Service) handleSyncStream(stream network.Stream) {
 		Count      int               `json:"count"`
 		Events     []json.RawMessage `json:"events"`
 		Registries []knownRegistry   `json:"registries"`
+		Policy     []byte            `json:"policy"`
 	}
 	if err := json.NewDecoder(stream).Decode(&req); err != nil {
 		return
 	}
+	s.offerPolicy(req.Policy)
 	switch req.Cmd {
 	case "peers":
 		s.mu.Lock()
@@ -818,6 +847,7 @@ func (s *Service) handleSyncStream(stream network.Stream) {
 			"cmd":    "events",
 			"count":  len(out),
 			"events": out,
+			"policy": s.policyRaw(),
 		}); err != nil {
 			if s.buf != nil {
 				s.buf.Warnf("p2pdomain", "serve sync %s: write: %v", remote, err)

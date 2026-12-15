@@ -1,0 +1,231 @@
+package ledger
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/base64"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"buscalogo-agent/internal/store"
+)
+
+type mesh struct {
+	t            *testing.T
+	root, issuer ed25519.PrivateKey
+}
+
+func genKey(t *testing.T) ed25519.PrivateKey {
+	t.Helper()
+	_, k, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+func newMesh(t *testing.T) *mesh {
+	m := &mesh{t: t, root: genKey(t), issuer: genKey(t)}
+	old, emb := PolicyRoots, embeddedPolicy
+	t.Cleanup(func() { PolicyRoots, embeddedPolicy = old, emb })
+	PolicyRoots, embeddedPolicy = base64.StdEncoding.EncodeToString(m.root.Public().(ed25519.PublicKey)), nil
+	return m
+}
+
+func (m *mesh) policy(seq uint64, issuer ed25519.PrivateKey, accepted ...*DomainEvent) []byte {
+	m.t.Helper()
+	p := Policy{Seq: seq, Issuer: issuer.Public().(ed25519.PublicKey), IssuerURLs: []string{"http://x"}, Accepted: map[string][]byte{}}
+	for _, ev := range accepted {
+		p.Accepted[ev.Domain] = ev.RequestHash()
+	}
+	raw, err := SignPolicy(p, m.root)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	return raw
+}
+
+func (m *mesh) engine(kind string) *Engine {
+	m.t.Helper()
+	st, err := store.Open(kind, filepath.Join(m.t.TempDir(), "reg"))
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	m.t.Cleanup(func() { _ = st.Close() })
+	m.t.Setenv("BUSCALOGO_HOME", m.t.TempDir())
+	return NewEngine(st, nil)
+}
+
+func register(t *testing.T, owner ed25519.PrivateKey, domain, ip string, at time.Time) *DomainEvent {
+	t.Helper()
+	ev := &DomainEvent{Type: TypeRegister, Domain: domain, Records: Records{AAAA: []string{ip}}, Timestamp: at.UnixMilli()}
+	if err := ev.Sign(owner); err != nil {
+		t.Fatal(err)
+	}
+	return ev
+}
+
+func raw(t *testing.T, ev *DomainEvent) []byte {
+	t.Helper()
+	b, err := ev.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func (m *mesh) wantIP(e *Engine, domain, ip string) {
+	m.t.Helper()
+	d, _ := e.Store().GetDNS(domain)
+	got := ""
+	if d != nil {
+		got = d.AAAA[0]
+	}
+	if got != ip {
+		m.t.Errorf("%s aponta para %q, esperado %q", domain, got, ip)
+	}
+}
+
+func TestPoliticaDesfazTomadaRetroativa(t *testing.T) {
+	for _, kind := range []string{"badger", "sqlite"} {
+		t.Run(kind, func(t *testing.T) {
+			m := newMesh(t)
+			e := m.engine(kind)
+			owner, thief := genKey(t), genKey(t)
+			legit := register(t, owner, "loja.bl", "200::1", time.Now())
+			forged := register(t, thief, "loja.bl", "200::bad", time.Now().AddDate(-3, 0, 0))
+			if err := e.IngestHistorical(raw(t, legit)); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.IngestHistorical(raw(t, forged)); err != nil {
+				t.Fatal(err)
+			}
+			m.wantIP(e, "loja.bl", "200::bad") // regra antiga: a data falsa vence
+
+			if changed, err := e.OfferPolicy(m.policy(1, m.issuer, legit)); !changed || err != nil {
+				t.Fatal(changed, err)
+			}
+			m.wantIP(e, "loja.bl", "")
+			// O registro verdadeiro volta na sincronização, mesmo já tendo passado por aqui antes.
+			if applied, _, _, errs := e.IngestHistoricalBatch([][]byte{raw(t, forged), raw(t, legit)}); applied != 1 {
+				t.Fatal(applied, errs)
+			}
+			m.wantIP(e, "loja.bl", "200::1")
+		})
+	}
+}
+
+func TestEmissor(t *testing.T) {
+	m := newMesh(t)
+	e := m.engine("badger")
+	owner, thief := genKey(t), genKey(t)
+	old := register(t, owner, "antigo.bl", "200::1", time.Now().AddDate(0, -1, 0))
+	_ = e.IngestHistorical(raw(t, old))
+	if _, err := e.OfferPolicy(m.policy(1, m.issuer, old)); err != nil {
+		t.Fatal(err)
+	}
+	m.wantIP(e, "antigo.bl", "200::1")
+
+	now := time.Now()
+	// Sem autorização, com autorização de outra chave, ou copiada de outro pedido: recusado.
+	bare := register(t, thief, "nova.bl", "200::bad", now)
+	if _, err := e.Apply(bare); !errors.Is(err, ErrNotIssued) {
+		t.Errorf("sem autorização: %v", err)
+	}
+	bare.Grant = NewGrant(thief, bare, now)
+	if _, err := e.Apply(bare); !errors.Is(err, ErrNotIssued) {
+		t.Errorf("autorização falsa: %v", err)
+	}
+	good := register(t, owner, "nova.bl", "200::2", now)
+	good.Grant = NewGrant(m.issuer, good, now)
+	bare.Grant = good.Grant
+	if _, err := e.Apply(bare); !errors.Is(err, ErrNotIssued) {
+		t.Errorf("autorização copiada: %v", err)
+	}
+	if ok, err := e.Apply(good); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	// Nem o emissor toma um domínio da lista.
+	steal := register(t, thief, "antigo.bl", "200::bad", now.AddDate(-5, 0, 0))
+	steal.Grant = NewGrant(m.issuer, steal, now.AddDate(-5, 0, 0))
+	if err := e.IngestHistorical(raw(t, steal)); err == nil {
+		t.Error("domínio da lista foi tomado")
+	}
+	m.wantIP(e, "antigo.bl", "200::1")
+
+	// O dono muda o endereço sozinho; repetir o REGISTER não desfaz a mudança.
+	if _, err := e.SignAndApply(owner, TypeUpdate, "nova.bl", Records{AAAA: []string{"200::3"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.SignAndApply(owner, TypeUpdate, "antigo.bl", Records{AAAA: []string{"200::4"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	again := *good
+	again.Grant = NewGrant(m.issuer, good, now.Add(-time.Hour))
+	_ = e.IngestHistorical(raw(t, &again))
+	tagged := *old
+	tagged.Grant = again.Grant
+	_ = e.IngestHistorical(raw(t, &tagged))
+	m.wantIP(e, "nova.bl", "200::3")
+	m.wantIP(e, "antigo.bl", "200::4")
+
+	// Troca de emissor: o que está na lista nova fica (com as mudanças); o resto do antigo cai.
+	lost := register(t, thief, "depois.bl", "200::bad", now)
+	lost.Grant = NewGrant(m.issuer, lost, now)
+	if _, err := e.Apply(lost); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := e.OfferPolicy(m.policy(2, genKey(t), old, good)); !changed || err != nil {
+		t.Fatal(changed, err)
+	}
+	m.wantIP(e, "nova.bl", "200::3")
+	m.wantIP(e, "antigo.bl", "200::4")
+	m.wantIP(e, "depois.bl", "")
+	if err := e.IngestHistorical(raw(t, lost)); !errors.Is(err, ErrNotIssued) {
+		t.Errorf("emissor antigo ainda aceito: %v", err)
+	}
+}
+
+func TestPoliticaRecusada(t *testing.T) {
+	m := newMesh(t)
+	e := m.engine("badger")
+	file := filepath.Join(t.TempDir(), "politica.json")
+	if err := e.LoadPolicy(file); err != nil || e.Policy() != nil {
+		t.Fatal("sem política deveria valer a regra antiga")
+	}
+	good := m.policy(5, m.issuer)
+	if ok, err := e.OfferPolicy(good); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if ok, _ := e.OfferPolicy(m.policy(4, m.issuer)); ok {
+		t.Error("aceitou política mais antiga")
+	}
+	fake := &mesh{t: t, root: genKey(t), issuer: genKey(t)}
+	if ok, err := e.OfferPolicy(fake.policy(9, fake.issuer)); ok || err == nil {
+		t.Error("aceitou política de outra chave principal")
+	}
+	// Reinício: a política recebida continua valendo.
+	e2 := m.engine("badger")
+	_ = e2.LoadPolicy(file)
+	if p := e2.Policy(); p == nil || p.Seq != 5 || !bytes.Equal(p.Raw(), e.Policy().Raw()) {
+		t.Error("política não foi guardada")
+	}
+}
+
+func TestSignAndApplyPedeAoEmissor(t *testing.T) {
+	m := newMesh(t)
+	e := m.engine("badger")
+	_, _ = e.OfferPolicy(m.policy(1, m.issuer))
+	owner := genKey(t)
+	recs := Records{AAAA: []string{"200::1"}}
+	if _, err := e.SignAndApply(owner, TypeRegister, "eu.bl", recs, nil); !errors.Is(err, ErrNotIssued) {
+		t.Errorf("sem emissor: %v", err)
+	}
+	e.SetGranter(func(_ *Policy, ev *DomainEvent) (*Grant, error) { return NewGrant(m.issuer, ev, time.Now()), nil })
+	if _, err := e.SignAndApply(owner, TypeRegister, "eu.bl", recs, nil); err != nil {
+		t.Fatal(err)
+	}
+	m.wantIP(e, "eu.bl", "200::1")
+}

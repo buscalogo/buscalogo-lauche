@@ -24,10 +24,13 @@ import (
 	"buscalogo-agent/internal/ca"
 	"buscalogo-agent/internal/config"
 	"buscalogo-agent/internal/dns"
+	"buscalogo-agent/internal/dono"
+	"buscalogo-agent/internal/emissor"
 	"buscalogo-agent/internal/ledger"
 	"buscalogo-agent/internal/logx"
 	"buscalogo-agent/internal/p2pdomain"
 	"buscalogo-agent/internal/paths"
+	"buscalogo-agent/internal/selfupdate"
 	"buscalogo-agent/internal/singleinstance"
 	"buscalogo-agent/internal/store"
 	"buscalogo-agent/internal/system"
@@ -45,6 +48,8 @@ func main() {
 	userTrust := flag.Bool("user-trust", false, "instala a rootCA nos navegadores/apps do usuário atual, imprime o estado em JSON e sai")
 	trustStatus := flag.Bool("trust-status", false, "imprime em JSON onde a rootCA já é confiável e sai")
 	waitReady := flag.Duration("wait-ready", 0, "instalador: espera até este tempo o sistema resolver buscalogo.bl (sai com 0 se resolveu)")
+	updating := flag.Bool("update", false, "com -system-setup: atualização, mantém o DNS desligado se a pessoa desligou")
+	applyUpdate := flag.String("apply-update", "", "uso interno: instala a atualização descrita neste arquivo e sai")
 	platform := platformFlags()
 	flag.Parse()
 
@@ -55,8 +60,13 @@ func main() {
 		return
 	case *userTrust:
 		os.Exit(runUserTrust())
+	case *applyUpdate != "":
+		if err := selfupdate.Apply(*applyUpdate); err != nil {
+			log.Fatalf("atualização: %v", err)
+		}
+		return
 	case *systemSetup:
-		os.Exit(runSystemSetup())
+		os.Exit(runSystemSetup(*updating))
 	case *systemTeardown:
 		os.Exit(runSystemTeardown())
 	case *waitReady > 0:
@@ -136,6 +146,9 @@ func runClient(o clientOptions, stop <-chan struct{}) {
 		buf.Infof("ledger", "hosts atualizado: %s", path)
 		_, _ = cdns.WriteCorefile()
 	})
+	if err := emissor.Connect(ledgerEng); err != nil {
+		buf.Warnf("dns-client", "política de domínios: %v", err)
+	}
 	if _, err := st.WriteHostsFile(); err != nil {
 		buf.Warnf("dns-client", "hosts do ledger: %v", err)
 	}
@@ -195,6 +208,23 @@ func runClient(o clientOptions, stop <-chan struct{}) {
 	srv := api.New(cfg, buf, cdns, ygg, nil, nil, nil, nil, dnsMgr, nil, nil, ledgerEng, gossip)
 	srv.SetProfile(api.ProfileDNS)
 	srv.SetRootProvider(caHelper.RootPEM)
+	if data, err := paths.Data(); err == nil {
+		srv.SetOwnerKeys(dono.New(data))
+	}
+	if asService {
+		if dir, err := paths.UpdatesDir(); err != nil {
+			buf.Warnf("atualizacao", "diretório: %v", err)
+		} else {
+			upd := selfupdate.New(selfupdate.Options{
+				Dir:     dir,
+				APIURL:  "http://" + cfg.API.Listen,
+				Enabled: func() bool { return cfg.Update.EnabledOrDefault() }, // lê a cada uso: muda pelo painel
+				Buf:     buf,
+			})
+			srv.SetSelfUpdater(upd)
+			go upd.Run(context.Background())
+		}
+	}
 
 	// Sem cap_net_admin o Yggdrasil não cria o TUN e fica em loop de queda.
 	if !*noSetup {
@@ -233,7 +263,8 @@ func runClient(o clientOptions, stop <-chan struct{}) {
 		dnsMgr.EnsureSystemIntegration()
 		// O cliente só serve para alguma coisa se o sistema consultar o resolver dele:
 		// na primeira execução passa do modo local (:5333) para o modo sistema (:53).
-		if !*noSetup && cfg.DNS.Mode != "system" {
+		// Como serviço quem faz isso é o instalador: reiniciar não desfaz a escolha da pessoa.
+		if !*noSetup && !asService && cfg.DNS.Mode != "system" {
 			if err := dnsMgr.EnableSystem(); err != nil {
 				buf.Warnf("dns-client", "DNS do sistema não configurado (%v) — ative em DNS → Usar no sistema, ou rode com privilégio", err)
 			} else {
@@ -411,7 +442,7 @@ func setupServices() (*config.Config, *logx.Buffer, *yggdrasil.Service, *dns.Man
 
 // runSystemSetup faz, de uma vez e como root, tudo o que exige privilégio: assim o usuário
 // final não vê pedido de senha e o DNS já funciona quando o serviço sobe.
-func runSystemSetup() int {
+func runSystemSetup(updating bool) int {
 	if !system.IsRoot() {
 		fmt.Fprintln(os.Stderr, "system-setup precisa de root/Administrador")
 		return 1
@@ -428,7 +459,9 @@ func runSystemSetup() int {
 	buf.Infof("setup", "preparando o sistema (home=%s)", cfg.Path())
 	failed := false
 	ensureYggPrivilege(buf, ygg)
-	if err := dnsMgr.SetupSystem(); err != nil {
+	if updating && cfg.DNS.Mode != "system" {
+		buf.Infof("setup", "DNS do sistema mantido como a pessoa deixou (desligado)")
+	} else if err := dnsMgr.SetupSystem(); err != nil {
 		buf.Errorf("setup", "DNS do sistema: %v", err)
 		failed = true
 	} else {

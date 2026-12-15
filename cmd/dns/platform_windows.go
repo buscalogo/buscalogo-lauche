@@ -28,6 +28,7 @@ import (
 	"buscalogo-agent/internal/paths"
 	"buscalogo-agent/internal/process"
 	"buscalogo-agent/internal/tray"
+	"buscalogo-agent/internal/version"
 	"buscalogo-agent/internal/winsvc"
 	"buscalogo-agent/internal/yggdrasil"
 )
@@ -198,6 +199,7 @@ type remoteState struct {
 }
 
 type remoteStatus struct {
+	Version  string `json:"version"`
 	DNSMode  string `json:"dns_mode"`
 	Services struct {
 		Yggdrasil process.Status `json:"yggdrasil"`
@@ -286,6 +288,7 @@ func (r *remoteState) post(path string) error {
 }
 
 func runTray(withPanel bool) {
+	trayExe, _ := os.Executable() // antes de o instalador renomear o arquivo em uso
 	if withPanel {
 		openPanel()
 	}
@@ -295,9 +298,21 @@ func runTray(withPanel bool) {
 	if err != nil {
 		return // ERROR_ALREADY_EXISTS ou sem permissão
 	}
-	defer windows.CloseHandle(mutex)
+	// Liberado ao sair do processo ou ao dar lugar à versão nova.
 
 	r := &remoteState{}
+	go func() {
+		// O serviço se atualiza sozinho; o ícone acompanha abrindo o programa novo.
+		for time.Sleep(time.Minute); ; time.Sleep(20 * time.Second) {
+			if v := r.last().Version; v != "" && v != version.Version {
+				windows.CloseHandle(mutex)
+				if exec.Command(trayExe).Start() == nil {
+					tray.QuitDNSClient()
+				}
+				return
+			}
+		}
+	}()
 	tray.RunDNSClient(tray.DNSClientOptions{
 		PanelURL:    panelURL,
 		HomeURL:     "https://buscalogo.bl/",

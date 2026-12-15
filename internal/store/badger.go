@@ -10,6 +10,9 @@ import (
 	"github.com/dgraph-io/badger/v4"
 )
 
+// lockWait é quanto esperar o programa anterior terminar.
+var lockWait = 90 * time.Second
+
 type badgerStore struct {
 	db *badger.DB
 }
@@ -39,6 +42,12 @@ func openBadger(opts badger.Options) (Store, error) {
 	}
 	opts = opts.WithLogger(nil)
 	db, err := badger.Open(opts)
+	// Ao atualizar ou reabrir, o programa anterior pode levar quase um minuto para soltar o
+	// registro. Desistir deixaria este rodando sem domínios até o próximo reinício.
+	for end := time.Now().Add(lockWait); err != nil && strings.Contains(err.Error(), "directory lock") && time.Now().Before(end); {
+		time.Sleep(500 * time.Millisecond)
+		db, err = badger.Open(opts)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -214,6 +223,10 @@ func (s *badgerStore) DeleteState(domain string) error {
 	})
 }
 
+func (s *badgerStore) Reset() error {
+	return s.db.DropPrefix([]byte("events/"), []byte("state/"), []byte("dns/"), []byte("meta/"))
+}
+
 func (s *badgerStore) ListAllEvents() ([][]byte, error) {
 	var out [][]byte
 	err := s.db.View(func(txn *badger.Txn) error {
@@ -236,32 +249,9 @@ func (s *badgerStore) ListAllEvents() ([][]byte, error) {
 }
 
 func (s *badgerStore) WriteHostsFile() (string, error) {
-	path, err := HostsFilePath()
-	if err != nil {
-		return "", err
-	}
 	recs, err := s.ListDNS()
 	if err != nil {
 		return "", err
 	}
-	var b strings.Builder
-	b.WriteString("# BuscaLogo registry hosts — gerado automaticamente\n")
-	for _, r := range recs {
-		if r == nil || r.Domain == "" {
-			continue
-		}
-		addrs := append([]string{}, r.AAAA...)
-		addrs = append(addrs, r.A...)
-		for _, a := range addrs {
-			a = strings.TrimSpace(a)
-			if a == "" {
-				continue
-			}
-			fmt.Fprintf(&b, "%s %s\n", a, r.Domain)
-		}
-	}
-	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
-		return "", err
-	}
-	return path, nil
+	return writeHosts(recs)
 }

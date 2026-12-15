@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math/big"
 	"os"
+	"strings"
 	"path/filepath"
 	"time"
 )
@@ -209,7 +210,7 @@ func (a *Authority) SignCSR(csrPEM []byte, dnsNames []string, ttl time.Duration)
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
-		DNSNames:              dnsNames,
+		DNSNames:              withSubdomains(dnsNames),
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, a.Cert, csr.PublicKey, a.Key)
 	if err != nil {
@@ -266,4 +267,15 @@ func parseECKeyPEM(pemBytes []byte) (*ecdsa.PrivateKey, error) {
 		return nil, fmt.Errorf("chave não é ECDSA")
 	}
 	return ec, nil
+}
+
+// withSubdomains acrescenta *.dominio: quem é dono de padaria.bl é dono de www.padaria.bl.
+func withSubdomains(names []string) []string {
+	out := append([]string{}, names...)
+	for _, n := range names {
+		if strings.Count(n, ".") == 1 && !strings.HasPrefix(n, "*") {
+			out = append(out, "*."+n)
+		}
+	}
+	return out
 }

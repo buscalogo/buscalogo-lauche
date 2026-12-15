@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"buscalogo-agent/internal/paths"
+	"buscalogo-agent/internal/subdominio"
 )
 
 // DNSRecord é o snapshot materializado para resolução rápida.
@@ -50,6 +51,9 @@ type Store interface {
 
 	// ListAllEvents devolve todos os eventos cruos (catch-up sync).
 	ListAllEvents() ([][]byte, error)
+
+	// Reset apaga eventos, donos e DNS, para o ledger ser refeito com outra regra.
+	Reset() error
 
 	// WriteHostsFile materializa data/registry/hosts no formato hosts(5).
 	WriteHostsFile() (string, error)
@@ -97,4 +101,22 @@ func HostsFilePath() (string, error) {
 		return "", err
 	}
 	return filepath.Join(dir, "hosts"), nil
+}
+
+func writeHosts(recs []*DNSRecord) (string, error) {
+	path, err := HostsFilePath()
+	if err != nil {
+		return "", err
+	}
+	zones := make([]subdominio.Zone, 0, len(recs))
+	for _, r := range recs {
+		if r != nil && r.Domain != "" {
+			zones = append(zones, subdominio.Zone{Domain: r.Domain, Addrs: append(append([]string{}, r.AAAA...), r.A...), TXT: r.TXT})
+		}
+	}
+	body := "# BuscaLogo registry hosts — gerado automaticamente\n"
+	for _, l := range subdominio.HostsLines(zones) {
+		body += l + "\n"
+	}
+	return path, os.WriteFile(path, []byte(body), 0o644)
 }

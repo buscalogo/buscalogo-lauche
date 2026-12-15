@@ -8,6 +8,9 @@ if [ "$1" = "remove" ] || [ "$1" = "upgrade" ] || [ "$1" = "deconfigure" ]; then
 		systemctl stop buscalogo-dns.service >/dev/null 2>&1 || true
 	fi
 fi
+if [ "$1" = "upgrade" ] && [ -d "$HOME_DATA" ]; then
+	touch "$HOME_DATA/.atualizando" || true
+fi
 # Na remoção (não em upgrade) devolve o DNS do sistema e tira a CA: o computador não pode
 # ficar apontando para um resolver que deixou de existir.
 if [ "$1" = "remove" ] && [ -x "$DIR/buscalogo-dnsd" ]; then

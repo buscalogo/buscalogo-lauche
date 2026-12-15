@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -189,6 +188,11 @@ func (s *sqliteStore) DeleteState(domain string) error {
 	return err
 }
 
+func (s *sqliteStore) Reset() error {
+	_, err := s.db.Exec(`BEGIN; DELETE FROM events; DELETE FROM state; DELETE FROM dns; DELETE FROM hashes; DELETE FROM rejected; COMMIT;`)
+	return err
+}
+
 func (s *sqliteStore) ListAllEvents() ([][]byte, error) {
 	rows, err := s.db.Query(`SELECT raw FROM events ORDER BY domain, nonce`)
 	if err != nil {
@@ -207,32 +211,9 @@ func (s *sqliteStore) ListAllEvents() ([][]byte, error) {
 }
 
 func (s *sqliteStore) WriteHostsFile() (string, error) {
-	path, err := HostsFilePath()
-	if err != nil {
-		return "", err
-	}
 	recs, err := s.ListDNS()
 	if err != nil {
 		return "", err
 	}
-	var b strings.Builder
-	b.WriteString("# BuscaLogo registry hosts — gerado automaticamente\n")
-	for _, r := range recs {
-		if r == nil || r.Domain == "" {
-			continue
-		}
-		addrs := append([]string{}, r.AAAA...)
-		addrs = append(addrs, r.A...)
-		for _, a := range addrs {
-			a = strings.TrimSpace(a)
-			if a == "" {
-				continue
-			}
-			fmt.Fprintf(&b, "%s %s\n", a, r.Domain)
-		}
-	}
-	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
-		return "", err
-	}
-	return path, nil
+	return writeHosts(recs)
 }

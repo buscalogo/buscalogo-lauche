@@ -24,6 +24,7 @@ import (
 	"buscalogo-agent/internal/coredns"
 	"buscalogo-agent/internal/couchdb"
 	"buscalogo-agent/internal/dns"
+	"buscalogo-agent/internal/dono"
 	"buscalogo-agent/internal/extension"
 	"buscalogo-agent/internal/ledger"
 	"buscalogo-agent/internal/logx"
@@ -33,6 +34,7 @@ import (
 	"buscalogo-agent/internal/p2pdomain"
 	"buscalogo-agent/internal/paths"
 	"buscalogo-agent/internal/scraper"
+	"buscalogo-agent/internal/selfupdate"
 	"buscalogo-agent/internal/sites"
 	"buscalogo-agent/internal/system"
 	"buscalogo-agent/internal/tray"
@@ -62,6 +64,12 @@ type Server struct {
 	// rootPEM fornece a rootCA pública quando não há Authority nem gerenciador de sites.
 	rootPEM func() []byte
 
+	// selfUpdater atualiza o cliente só-DNS (nil nos outros produtos).
+	selfUpdater *selfupdate.Updater
+	// owner guarda a chave dos domínios no cliente só-DNS; no Agent quem assina é a conta.
+	owner *dono.Store
+
+	sitesMu    sync.Mutex
 	portsMu    sync.Mutex
 	portsCache netcheck.Summary
 	portsAt    time.Time
@@ -83,7 +91,7 @@ func New(cfg *config.Config, buf *logx.Buffer, cdns *coredns.Service, y *yggdras
 	s.routes(mux)
 	s.srv = &http.Server{
 		Addr:              cfg.API.Listen,
-		Handler:           s.hostGuard(s.corsLocal(s.mutationAuth(s.profileGate(mux)))),
+		Handler:           s.hostGuard(s.corsLocal(s.mutationAuth(s.secretGate(s.profileGate(mux))))),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	return s
@@ -181,7 +189,7 @@ func (s *Server) tokenOK(r *http.Request) bool {
 func (s *Server) mutationPublicPath(path string) bool {
 	switch path {
 	case "/api/account/login", "/api/account/register", "/api/account/import",
-		"/api/ca/issue": // Agents na malha pedem leaf com prova Ed25519 (sem sessão)
+		"/api/ca/issue", "/api/registry/event": // Agents na malha pedem leaf com prova Ed25519 (sem sessão)
 		return true
 	default:
 		return false
@@ -282,6 +290,24 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/account/logout", s.handleAccountLogout)
 	mux.HandleFunc("GET /api/account/me", s.handleAccountMe)
 	mux.HandleFunc("GET /api/account/export", s.handleAccountExport)
+	mux.HandleFunc("GET /api/dominios", s.handleOwnerList)
+	mux.HandleFunc("GET /api/dominios/consulta", s.handleOwnerLookup)
+	mux.HandleFunc("POST /api/dominios/registrar", s.ownerAction(s.ownerRegister))
+	mux.HandleFunc("POST /api/dominios/endereco", s.ownerAction(s.ownerUpdate))
+	mux.HandleFunc("POST /api/dominios/transferir", s.ownerAction(s.ownerTransfer))
+	mux.HandleFunc("POST /api/dominios/codigo", s.ownerAction(s.ownerCode))
+	mux.HandleFunc("POST /api/dominios/recuperar", s.ownerAction(s.ownerRecover))
+	mux.HandleFunc("POST /api/registry/event", s.handleRegistryEvent)
+	mux.HandleFunc("GET /autorizar", s.handleAuthorizePage)
+	mux.HandleFunc("POST /api/site/autorizar", s.handleAuthorizeSite)
+	mux.HandleFunc("GET /api/site/estado", s.siteHandler(false, s.siteState))
+	mux.HandleFunc("POST /api/site/registrar", s.siteAction(s.ownerRegister))
+	mux.HandleFunc("POST /api/site/endereco", s.siteAction(s.ownerUpdate))
+	mux.HandleFunc("POST /api/site/dns", s.siteHandler(true, s.siteSaveDNS))
+	mux.HandleFunc("POST /api/site/proxy", s.publishHandler(s.siteSaveProxy))
+	mux.HandleFunc("POST /api/site/proxy/remover", s.publishHandler(s.siteRemoveProxy))
+	mux.HandleFunc("POST /api/site/proxy/testar", s.publishHandler(s.siteTestProxy))
+	mux.HandleFunc("POST /api/site/sair", s.siteHandler(true, s.siteLeave))
 	mux.HandleFunc("GET /api/registry/status", s.handleRegistryStatus)
 	mux.HandleFunc("GET /api/registry/bootstrap", s.handleRegistryBootstrap)
 	mux.HandleFunc("GET /api/registry/peers", s.handleRegistryListPeers)
@@ -324,6 +350,9 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/system/restart-network", s.handleSystemRestartNetwork)
 	mux.HandleFunc("POST /api/system/restart", s.handleSystemRestartAll)
 	mux.HandleFunc("GET /api/version", s.handleVersion)
+	mux.HandleFunc("GET /api/dns-update/status", s.handleSelfUpdateStatus)
+	mux.HandleFunc("POST /api/dns-update/check", s.handleSelfUpdateCheck)
+	mux.HandleFunc("POST /api/dns-update/enabled", s.handleSelfUpdateEnabled)
 	mux.HandleFunc("GET /api/update/status", s.handleUpdateStatus)
 	mux.HandleFunc("POST /api/update/check", s.handleUpdateCheck)
 	mux.HandleFunc("POST /api/update/download", s.handleUpdateDownload)
@@ -1638,6 +1667,8 @@ type sitePayload struct {
 }
 
 func (s *Server) handleSitesAdd(w http.ResponseWriter, r *http.Request) {
+	s.sitesMu.Lock()
+	defer s.sitesMu.Unlock()
 	var p sitePayload
 	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
 		writeErr(w, http.StatusBadRequest, "JSON inválido: %v", err)
@@ -1689,6 +1720,8 @@ func (s *Server) handleSitesAdd(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSitesDelete(w http.ResponseWriter, r *http.Request) {
+	s.sitesMu.Lock()
+	defer s.sitesMu.Unlock()
 	host := r.PathValue("host")
 	if host == "" {
 		writeErr(w, http.StatusBadRequest, "host é obrigatório na URL")

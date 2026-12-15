@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Entrar no site de registro</title>
+<style>
+:root{--bg:#f7f7f8;--card:#fff;--ink:#1b1b1f;--muted:#5c5c66;--line:#d9d9de;--amber:#e8942a;--no:#b3261e}
+@media(prefers-color-scheme:dark){:root{--bg:#0c0c0e;--card:#18181b;--ink:#f4f4f5;--muted:#a1a1aa;--line:#34343a;--no:#ff8a80}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 system-ui,"Segoe UI",sans-serif}
+main{max-width:520px;margin:0 auto;padding:56px 20px}
+h1{font-size:28px;line-height:1.25;margin:0 0 14px}
+p,li{color:var(--muted)}ul{padding-left:22px}
+button,a.btn{display:inline-block;font:inherit;font-weight:700;padding:13px 18px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer;text-decoration:none;margin:8px 8px 0 0}
+#yes{background:var(--amber);border-color:var(--amber);color:#1b1b1f}
+[hidden]{display:none!important}
+#m{color:var(--no);min-height:26px}
+</style>
+</head>
+<body>
+<main id="ask" hidden>
+<div id="t1"><h1>Entrar em <span class="s"></span> com este computador?</h1>
+<p>O site vai poder, em seu nome:</p>
+<ul><li>ver os seus domínios;</li><li>registrar nomes novos;</li><li>mudar o DNS deles.</li></ul>
+<p>Ele não recebe sua chave e não consegue transferir seus domínios. Você pode sair quando quiser.</p></div>
+<div id="t2" hidden><h1>Deixar <span class="s"></span> publicar programas deste computador?</h1>
+<p>O site vai poder escolher quais programas deste computador e da sua rede local abrem nos seus domínios. <strong>Qualquer pessoa da rede BuscaLogo consegue acessar o que for ligado.</strong></p>
+<p>Pastas, a configuração do BuscaLogo e suas chaves ficam de fora. A permissão acaba quando você sair do site.</p></div>
+<button id="yes">Permitir</button><a class="btn" id="no">Agora não</a>
+<p id="m" role="alert"></p>
+</main>
+<main id="bad"><h1>Abra esta página pelo site registro.bl</h1></main>
+<script>
+const $=i=>document.getElementById(i);
+const site={"registro.bl":"https://registro.bl","register.bl":"https://register.bl"}[new URLSearchParams(location.search).get("site")];
+const publicar=new URLSearchParams(location.search).get("publicar")==="1";
+if(site){
+  $("bad").hidden=true;$("ask").hidden=false;document.querySelectorAll(".s").forEach(e=>e.textContent=site.slice(8));$("t1").hidden=publicar;$("t2").hidden=!publicar;$("no").href=site+"/";
+  $("yes").addEventListener("click",async()=>{
+    $("yes").disabled=true;$("m").textContent="";
+    try{
+      const r=await fetch("/api/site/autorizar",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({site,publicar})});
+      if(r.ok){location.replace(site+"/#entrou");return;}
+      const j=await r.json();
+      $("m").textContent=r.status===401?"Entre na sua conta no BuscaLogo Agent e tente de novo.":j.error;
+    }catch{$("m").textContent="O aplicativo não respondeu. Tente de novo.";}
+    $("yes").disabled=false;
+  });
+}
+</script>
+</body>
+</html>

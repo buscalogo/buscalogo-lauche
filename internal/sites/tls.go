@@ -14,10 +14,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"buscalogo-agent/internal/ca"
 	"buscalogo-agent/internal/paths"
+	"buscalogo-agent/internal/subdominio"
 )
 
 const (
@@ -139,14 +141,15 @@ func (m *Manager) tlsDomains() []string {
 	m.mu.RLock()
 	for _, s := range m.sites {
 		if s.Enabled && s.Host != "" {
-			hosts = append(hosts, s.Host)
+			// A CA acrescenta *.dominio. Uma CA antiga recusaria o pedido inteiro por um subdomínio.
+			hosts = append(hosts, subdominio.Apex(strings.ToLower(s.Host)))
 		}
 	}
 	m.mu.RUnlock()
 	if len(hosts) == 0 {
 		hosts = []string{"buscalogo.bl"}
 	}
-	return hosts
+	return uniqueStrings(hosts)
 }
 
 func (m *Manager) ensureTLSMaterial() (certFile, keyFile string, err error) {

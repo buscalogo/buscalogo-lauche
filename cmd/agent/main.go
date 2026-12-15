@@ -19,6 +19,7 @@ import (
 	"buscalogo-agent/internal/coredns"
 	"buscalogo-agent/internal/couchdb"
 	"buscalogo-agent/internal/dns"
+	"buscalogo-agent/internal/emissor"
 	"buscalogo-agent/internal/firewall"
 	"buscalogo-agent/internal/ledger"
 	"buscalogo-agent/internal/logx"
@@ -183,6 +184,9 @@ func runAgent(stop <-chan struct{}, headless bool) error {
 					_, _ = cdns.WriteCorefile()
 				}
 			})
+			if err := emissor.Connect(ledgerEng); err != nil {
+				buf.Warnf("agent", "política de domínios: %v", err)
+			}
 			if _, err := st.WriteHostsFile(); err != nil {
 				buf.Warnf("agent", "registry hosts: %v", err)
 			}

@@ -41,21 +41,24 @@ build:
 
 # Cliente base "só usar a rede": mesh Ygg + DNS .bl/.lo + rootCA (sem conta/scraper/sites).
 # -tags registry: não embute o CouchDB.
+# Versão própria: o cliente leve sai em ritmo diferente do Agent.
+DNS_CLIENT_VERSION ?= $(shell tr -d ' \n' < packaging/dns/VERSION)
+DNS_LDFLAGS = $(subst version.Version=$(VERSION) ,version.Version=$(DNS_CLIENT_VERSION) ,$(LDFLAGS)) $(DNS_EXTRA_LDFLAGS)
 build-dns:
-	$(GO) build -trimpath -tags registry -ldflags "$(LDFLAGS)" -o buscalogo-dns ./cmd/dns
+	$(GO) build -trimpath -tags registry -ldflags "$(DNS_LDFLAGS)" -o buscalogo-dns ./cmd/dns
 	@echo ">> buscalogo-dns pronto (rode: ./buscalogo-dns)"
 
 # App desktop do BuscaLogo DNS: mesmo shell Neutralino do Agent + daemon buscalogo-dnsd.
 desktop-dns-build: build-dns desktop-icons desktop-neutralino
-	@VERSION=$(VERSION) ./scripts/build-dns-desktop.sh
+	@VERSION=$(DNS_CLIENT_VERSION) ./scripts/build-dns-desktop.sh
 
 # .deb do BuscaLogo DNS para usuário final: serviço systemd + app na bandeja.
 deb-dns: desktop-dns-build
-	@VERSION=$(VERSION) ./scripts/package-dns-deb.sh
+	@VERSION=$(DNS_CLIENT_VERSION) ./scripts/package-dns-deb.sh
 
 # Instalador Windows do BuscaLogo DNS (cliente leve: resolver interno, sem CoreDNS/Neutralino).
 dns-windows:
-	@VERSION="$(VERSION)" YGG_VERSION="$(YGG_VERSION)" LDFLAGS="$(LDFLAGS)" ./scripts/package-dns-windows.sh
+	@VERSION="$(DNS_CLIENT_VERSION)" YGG_VERSION="$(YGG_VERSION)" LDFLAGS="$(DNS_LDFLAGS)" ./scripts/package-dns-windows.sh
 
 # Cross-compile Windows amd64 (não embute CouchDB). Baixa assets/windows se faltarem.
 build-windows:

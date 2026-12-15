@@ -71,11 +71,45 @@ func Remove(name string) error {
 		return err
 	}
 	defer s.Close()
-	_, _ = s.Control(svc.Stop)
-	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
-		if st, err := s.Query(); err != nil || st.State == svc.Stopped {
-			break
-		}
-	}
+	_ = stopAndWait(s)
 	return s.Delete()
+}
+
+// Stop para o serviço e espera ele terminar; se não terminar, encerra o processo.
+func Stop(name string) error {
+	m, err := openMgr()
+	if err != nil {
+		return err
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(name)
+	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	return stopAndWait(s)
+}
+
+func stopAndWait(s *mgr.Service) error {
+	_, _ = s.Control(svc.Stop)
+	var pid uint32
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+		st, err := s.Query()
+		if err != nil {
+			return err
+		}
+		if st.State == svc.Stopped {
+			return nil
+		}
+		pid = st.ProcessId
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, pid)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(h)
+	return windows.TerminateProcess(h, 1)
 }

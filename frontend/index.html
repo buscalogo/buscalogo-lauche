@@ -42,9 +42,58 @@
   <h2 id="dns-home-title">Verificando…</h2>
   <p id="dns-home-text">Só um instante.</p>
   <a id="dns-home-open" class="btn green dns-home-btn" href="https://buscalogo.bl/" target="_blank" rel="noopener">Abrir o BuscaLogo</a>
+  <button id="dns-home-domains" class="btn dns-home-btn" style="display:none">Meus domínios</button>
   <button id="dns-home-fix" class="btn dns-home-btn">Não está funcionando? Consertar</button>
   <button id="dns-home-details" class="dns-home-link" aria-expanded="false">Detalhes técnicos</button>
 </section>
+
+<!-- "Meus domínios" do BuscaLogo DNS. -->
+<section id="dom" style="display:none">
+  <button class="dns-home-link" id="dom-back">← Voltar</button>
+  <h2>Meus domínios</h2>
+  <div id="dom-list"></div>
+  <form id="dom-form">
+    <h3>Registrar um nome</h3>
+    <div class="dom-row">
+      <input id="dom-name" aria-label="Nome do domínio" placeholder="padaria" maxlength="63" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+      <select id="dom-tld" aria-label="Terminação"><option>.bl</option><option>.lo</option></select>
+      <button class="btn green" id="dom-register">Registrar</button>
+    </div>
+    <details>
+      <summary>Meu site fica em outro computador</summary>
+      <input id="dom-addr" aria-label="Endereço na rede BuscaLogo" placeholder="200:…" autocomplete="off" spellcheck="false">
+      <p>Em branco, o domínio aponta para este computador.</p>
+    </details>
+  </form>
+  <p id="dom-msg" role="status"></p>
+  <div class="dom-box">
+    <h3>Código de recuperação</h3>
+    <p>Ele prova que os domínios são seus. Se este computador quebrar, é a única forma de recuperá-los. Guarde em lugar seguro e não mostre a ninguém: quem tiver o código pode tomar seus domínios.</p>
+    <pre id="dom-code" style="display:none"></pre>
+    <button class="btn" id="dom-show">Mostrar código</button>
+    <button class="btn" id="dom-save" style="display:none">Salvar em arquivo</button>
+    <details>
+      <summary>Já tenho um código de outro computador</summary>
+      <textarea id="dom-recover" rows="3" aria-label="Código de recuperação" autocomplete="off" spellcheck="false"></textarea>
+      <button class="btn" id="dom-recover-go">Recuperar meus domínios</button>
+    </details>
+    <details>
+      <summary>Receber um domínio de outra pessoa</summary>
+      <p>Envie a ela esta chave. Ela pode ser mostrada sem risco.</p>
+      <pre id="dom-key">Aparece depois que você mostrar o código pela primeira vez.</pre>
+    </details>
+  </div>
+</section>
+
+<!-- Movido para a aba Rede no BuscaLogo DNS. -->
+<div class="card" id="dns-update-card" style="display:none">
+  <div class="card-head"><h2>Atualizações</h2><span class="badge" id="dns-update-version">—</span></div>
+  <div class="card-body">
+    <p id="dns-update-text" style="margin:0 0 12px">—</p>
+    <label style="display:flex;gap:8px;align-items:center;margin-bottom:12px"><input type="checkbox" id="dns-update-enabled"> Atualizar sozinho (recomendado)</label>
+    <button class="btn small" id="dns-update-check">Procurar agora</button>
+  </div>
+</div>
 
 <nav class="tabs" id="app-tabs">
   <button class="tab active" data-tab="dashboard">Visão Geral</button>

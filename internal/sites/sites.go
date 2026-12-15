@@ -280,16 +280,54 @@ func (m *Manager) Handler() http.Handler {
 
 const agentAPIPrefix = "/__buscalogo_agent__/"
 
+// extensionMayUse lista o que a extensão do navegador usa. O resto da API (chave do nó, conta,
+// configuração) só atende em 127.0.0.1:9970.
+func extensionMayUse(path string) bool {
+	switch path {
+	case "/api/version", "/api/status", "/api/scraper/lookup", "/api/scraper/tasks":
+		return true
+	}
+	return false
+}
+
+// fromThisMachine compara a origem da conexão com os endereços deste computador.
+func fromThisMachine(r *http.Request) bool {
+	if r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("Forwarded") != "" {
+		return false
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	host, _, _ = strings.Cut(host, "%")
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() {
+		return true
+	}
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.Equal(ip) {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Manager) serveAgentAPIProxy(w http.ResponseWriter, r *http.Request) {
-	// CORS para content scripts / popup da extensão.
-	origin := r.Header.Get("Origin")
-	if origin != "" {
+	// Os sites são públicos na malha; a API local não é.
+	if !fromThisMachine(r) || !extensionMayUse(strings.TrimPrefix(r.URL.Path, strings.TrimSuffix(agentAPIPrefix, "/"))) {
+		http.Error(w, "indisponível", http.StatusForbidden)
+		return
+	}
+	// CORS só para a extensão: um site qualquer não pode ler a API por aqui.
+	if origin := r.Header.Get("Origin"); strings.HasPrefix(origin, "chrome-extension://") || strings.HasPrefix(origin, "moz-extension://") {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 		w.Header().Set("Vary", "Origin")
-	} else {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
 	}
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)

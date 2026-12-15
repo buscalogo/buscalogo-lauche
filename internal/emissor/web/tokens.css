@@ -1,0 +1,29 @@
+:root {
+  color-scheme: light dark;
+  --space-3xs: 2px; --space-2xs: 4px; --space-xs: 8px; --space-sm: 12px; --space-md: 16px; --space-lg: 24px; --space-xl: 40px; --space-2xl: 64px; --space-3xl: 96px; --space-4xl: 144px;
+  --text-xs: 0.8125rem; --text-sm: 0.875rem; --text-md: 1rem; --text-lg: 1.2rem; --text-xl: 1.44rem; --text-2xl: 1.728rem; --text-3xl: 2.6rem;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-micro: 120ms; --dur-short: 220ms;
+  --container: 960px; --gutter: 40px;
+  --z-sticky: 200; --z-sticky-nav: 300;
+  /* Cores e letra do buscalogo.com */
+  --color-paper: #f7f7f8; --color-paper-2: #ffffff; --color-paper-3: #ececee;
+  --color-ink: #1b1b1f; --color-ink-2: #3c3c44; --color-muted: #5c5c66;
+  --color-rule: #dcdce0;
+  --color-accent: #e8942a; --color-accent-hover: #d4831f; --color-accent-ink: #1b1b1f; --color-accent-soft: #fff0db; --color-accent-text: #8f5206;
+  --color-focus: #1a5cff; --color-error: #b3261e; --color-success: #0b7a4b;
+  --font-display: "Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif; --font-body: "Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif;
+  --radius-card: 14px; --radius-control: 999px; --radius-field: 12px; --rule-hair: 1px;
+  --tracking-display: -0.02em;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-paper: #0c0c0e; --color-paper-2: #18181b; --color-paper-3: #26262a;
+    --color-ink: #f4f4f5; --color-ink-2: #d4d4d8; --color-muted: #a1a1aa;
+    --color-rule: #2f2f35;
+    --color-accent-hover: #f0a347; --color-accent-soft: #2a1f12; --color-accent-text: #f2b262;
+    --color-focus: #8ab4ff; --color-error: #ff8a80; --color-success: #5dd39e;
+  }
+}
+@font-face { font-family: "Plus Jakarta Sans"; font-weight: 400 800; font-display: swap; src: url("./fonte.woff2") format("woff2"); }
+@media (max-width: 40rem) { :root { --gutter: 16px; --text-3xl: 2.05rem; } }

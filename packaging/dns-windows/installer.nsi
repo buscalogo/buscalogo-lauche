@@ -5,6 +5,7 @@ Unicode true
 !include "x64.nsh"
 !include "WinVer.nsh"
 !include "LogicLib.nsh"
+!include "FileFunc.nsh"
 
 !define PRODUCT "BuscaLogo DNS"
 !define EXE "buscalogo-dns.exe"
@@ -13,6 +14,8 @@ Unicode true
 !define RUNKEY "Software\Microsoft\Windows\CurrentVersion\Run"
 
 Var FinishText
+; "1" quando quem chama é a atualização automática (/ATUALIZAR).
+Var Updating
 
 Name "${PRODUCT}"
 OutFile "${OUTFILE}"
@@ -52,6 +55,13 @@ VIAddVersionKey /LANG=1046 "LegalCopyright" "BuscaLogo"
 !insertmacro MUI_LANGUAGE "PortugueseBR"
 
 Function .onInit
+  StrCpy $Updating "0"
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/ATUALIZAR" $1
+  ${IfNot} ${Errors}
+    StrCpy $Updating "1"
+  ${EndIf}
   ${IfNot} ${RunningX64}
   ${OrIfNot} ${AtLeastWin10}
     MessageBox MB_ICONSTOP "O BuscaLogo DNS precisa do Windows 10 ou 11 de 64 bits." /SD IDOK
@@ -80,18 +90,46 @@ FunctionEnd
   Sleep 500
 !macroend
 
+; Extrai ao lado e troca por renomeação: funciona com o arquivo em uso e, se faltar energia,
+; não deixa um programa pela metade. O serviço apaga os ".antigo" quando inicia.
+!macro Replace NAME
+  File "/oname=${NAME}.novo" "stage\${NAME}"
+  Delete "$INSTDIR\${NAME}.antigo"
+  ClearErrors
+  Rename "$INSTDIR\${NAME}" "$INSTDIR\${NAME}.antigo"
+  ClearErrors
+  Rename "$INSTDIR\${NAME}.novo" "$INSTDIR\${NAME}"
+  ${If} ${Errors}
+    Delete "$INSTDIR\${NAME}.novo"
+    ${IfNot} ${FileExists} "$INSTDIR\${NAME}"
+      Rename "$INSTDIR\${NAME}.antigo" "$INSTDIR\${NAME}"
+    ${EndIf}
+    MessageBox MB_ICONSTOP "Não foi possível gravar ${NAME}. Reinicie o computador e tente de novo." /SD IDOK
+    SetErrorLevel 5
+    Abort
+  ${EndIf}
+  Delete "$INSTDIR\${NAME}.antigo"
+!macroend
+
 Section "BuscaLogo DNS"
   ${DisableX64FSRedirection}
   SetRegView 64
   SetShellVarContext all
 
   DetailPrint "Parando versão anterior, se houver..."
-  !insertmacro StopRunning
+  ${If} $Updating == "1"
+    ; O ícone da bandeja segue aberto e troca de versão sozinho.
+    nsExec::Exec '"$SYSDIR\net.exe" stop ${SERVICE}'
+    Pop $0
+    Sleep 500
+  ${Else}
+    !insertmacro StopRunning
+  ${EndIf}
 
   SetOutPath "$INSTDIR"
-  File "stage\${EXE}"
-  File "stage\yggdrasil.exe"
-  File "stage\wintun.dll"
+  !insertmacro Replace "${EXE}"
+  !insertmacro Replace "yggdrasil.exe"
+  !insertmacro Replace "wintun.dll"
   WriteUninstaller "$INSTDIR\desinstalar.exe"
 
   WriteRegStr HKLM "${ARP}" "DisplayName" "${PRODUCT}"
@@ -108,8 +146,18 @@ Section "BuscaLogo DNS"
   WriteRegDWORD HKLM "${ARP}" "EstimatedSize" $0
 
   DetailPrint "Configurando DNS, certificado e serviço..."
-  nsExec::ExecToLog '"$INSTDIR\${EXE}" -system-setup'
+  ${If} $Updating == "1"
+    nsExec::ExecToLog '"$INSTDIR\${EXE}" -system-setup -update'
+  ${Else}
+    nsExec::ExecToLog '"$INSTDIR\${EXE}" -system-setup'
+  ${EndIf}
   Pop $0
+  ${If} $0 != 0
+  ${AndIf} $Updating == "1"
+    ; Não desinstala: quem chamou devolve a versão anterior, com a configuração da pessoa.
+    SetErrorLevel 4
+    Abort
+  ${EndIf}
   ${If} $0 != 0
     MessageBox MB_ICONSTOP "Não foi possível configurar a rede BuscaLogo neste computador (código $0). A instalação será desfeita." /SD IDOK
     ExecWait '"$INSTDIR\desinstalar.exe" /S _?=$INSTDIR'
@@ -122,6 +170,10 @@ Section "BuscaLogo DNS"
 
   CreateShortcut "$SMPROGRAMS\BuscaLogo DNS.lnk" "$INSTDIR\${EXE}" "-panel"
   WriteRegStr HKLM "${RUNKEY}" "BuscaLogoDNS" '"$INSTDIR\${EXE}"'
+
+  ${If} $Updating == "1"
+    Return ; a conferência é feita por quem chamou
+  ${EndIf}
 
   DetailPrint "Entrando na rede e conferindo buscalogo.bl..."
   nsExec::Exec '"$INSTDIR\${EXE}" -wait-ready 90s'
@@ -152,6 +204,8 @@ Section "Uninstall"
   Delete "$INSTDIR\${EXE}"
   Delete "$INSTDIR\yggdrasil.exe"
   Delete "$INSTDIR\wintun.dll"
+  Delete "$INSTDIR\*.antigo*"
+  Delete "$INSTDIR\*.novo"
   Delete "$INSTDIR\desinstalar.exe"
   RMDir "$INSTDIR"
   ReadEnvStr $0 "ProgramData"

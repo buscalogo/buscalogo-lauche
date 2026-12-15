@@ -45,6 +45,8 @@ type DomainEvent struct {
 	Nonce         uint64  `json:"nonce"`
 	Timestamp     int64   `json:"timestamp"`
 	Signature     []byte  `json:"signature"`
+	// Grant é a assinatura do emissor (só em REGISTER). Versões antigas ignoram o campo.
+	Grant *Grant `json:"grant,omitempty"`
 }
 
 func TypeName(t byte) string {

@@ -106,10 +106,26 @@ func (h *AgentHelper) EnsureRoot() ([]byte, error) {
 
 // ForceEnsureLeaf removes any local leaf and asks a registry to issue a new one.
 func (h *AgentHelper) ForceEnsureLeaf(domains []string, certDir string) error {
-	_ = os.Remove(filepath.Join(certDir, LeafCertName))
-	_ = os.Remove(filepath.Join(certDir, LeafKeyName))
-	_ = os.Remove(filepath.Join(certDir, ChainName))
-	return h.EnsureLeaf(domains, certDir)
+	// Se nenhum emissor responder, o certificado atual volta: perder todos os sites por causa de
+	// um pedido que falhou seria pior que ficar sem o nome novo.
+	names := []string{LeafCertName, LeafKeyName, ChainName}
+	for _, n := range names {
+		p := filepath.Join(certDir, n)
+		_ = os.Remove(p + ".antes")
+		_ = os.Rename(p, p+".antes")
+	}
+	err := h.EnsureLeaf(domains, certDir)
+	for _, n := range names {
+		p := filepath.Join(certDir, n)
+		if err != nil {
+			if _, e := os.Stat(p + ".antes"); e == nil {
+				_ = os.Rename(p+".antes", p)
+			}
+		} else {
+			_ = os.Remove(p + ".antes")
+		}
+	}
+	return err
 }
 
 // EnsureLeaf issues (or reuses) a leaf cert covering domains into certDir.

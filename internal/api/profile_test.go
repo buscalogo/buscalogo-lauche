@@ -45,6 +45,13 @@ func TestDNSProfileBlocked(t *testing.T) {
 		{http.MethodPost, "/api/registry/exemplo.bl/transfer", true},
 
 		{http.MethodPost, "/api/system/restart-network", false},
+		{http.MethodGet, "/api/dns-update/status", false},
+		{http.MethodGet, "/api/dominios", false},
+		{http.MethodPost, "/api/dominios/registrar", false},
+		{http.MethodPost, "/api/registry/event", true},
+		{http.MethodPost, "/api/dns-update/check", false},
+		{http.MethodPost, "/api/dns-update/enabled", false},
+		{http.MethodPost, "/api/update/install", true},
 		{http.MethodPost, "/api/service/yggdrasil/restart", false},
 		{http.MethodGet, "/api/config", false},
 		{http.MethodPut, "/api/config", true},

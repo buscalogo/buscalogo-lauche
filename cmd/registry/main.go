@@ -16,6 +16,7 @@ import (
 	"buscalogo-agent/internal/config"
 	"buscalogo-agent/internal/coredns"
 	"buscalogo-agent/internal/dns"
+	"buscalogo-agent/internal/emissor"
 	"buscalogo-agent/internal/ledger"
 	"buscalogo-agent/internal/logx"
 	"buscalogo-agent/internal/p2pdomain"
@@ -85,6 +86,9 @@ func main() {
 			_, _ = cdns.WriteCorefile()
 		}
 	})
+	if err := emissor.Connect(ledgerEng); err != nil {
+		buf.Warnf("registry", "política de domínios: %v", err)
+	}
 	if _, err := st.WriteHostsFile(); err != nil {
 		buf.Warnf("registry", "hosts: %v", err)
 	}

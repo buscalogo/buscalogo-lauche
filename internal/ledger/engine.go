@@ -27,6 +27,9 @@ type Engine struct {
 	mu           sync.Mutex
 	onHostsWrite func(path string)
 	rate         map[string][]int64 // pubkey hex → REGISTER timestamps
+	policy       *Policy            // nil = sem emissor (regra antiga)
+	policyFile   string
+	granter      func(*Policy, *DomainEvent) (*Grant, error)
 }
 
 func NewEngine(st store.Store, buf *logx.Buffer) *Engine {
@@ -38,6 +41,9 @@ func NewEngine(st store.Store, buf *logx.Buffer) *Engine {
 }
 
 func (e *Engine) SetPublisher(p Publisher) { e.pub = p }
+
+// SetGranter define como pedir a autorização do emissor para um REGISTER já assinado.
+func (e *Engine) SetGranter(fn func(*Policy, *DomainEvent) (*Grant, error)) { e.granter = fn }
 
 func (e *Engine) SetOnHostsWrite(fn func(path string)) { e.onHostsWrite = fn }
 
@@ -102,16 +108,7 @@ func (e *Engine) IngestHistoricalBatch(raws [][]byte) (applied, skipped, failed 
 		}
 		items = append(items, item{ev: ev, raw: raw})
 	}
-	sort.SliceStable(items, func(i, j int) bool {
-		if items[i].ev.Domain != items[j].ev.Domain {
-			return items[i].ev.Domain < items[j].ev.Domain
-		}
-		if items[i].ev.Nonce != items[j].ev.Nonce {
-			return items[i].ev.Nonce < items[j].ev.Nonce
-		}
-		// REGISTER antes de UPDATE/TRANSFER no mesmo nonce (não deveria haver).
-		return items[i].ev.Type < items[j].ev.Type
-	})
+	sort.SliceStable(items, func(i, j int) bool { return eventLess(items[i].ev, items[j].ev) })
 
 	pending := items
 	for pass := 0; pass < 8 && len(pending) > 0; pass++ {
@@ -119,7 +116,7 @@ func (e *Engine) IngestHistoricalBatch(raws [][]byte) (applied, skipped, failed 
 		progress := false
 		e.mu.Lock()
 		for _, it := range pending {
-			h := it.ev.Hash()
+			h := it.ev.RequestHash()
 			if ok, _ := e.store.HasEventHash(h); ok {
 				skipped++
 				continue
@@ -160,8 +157,23 @@ func (e *Engine) IngestHistoricalBatch(raws [][]byte) (applied, skipped, failed 
 	return applied, skipped, failed, sampleErrs
 }
 
+// eventLess ordena por domínio e nonce, com REGISTER antes no mesmo nonce.
+func eventLess(a, b *DomainEvent) bool {
+	if a.Domain != b.Domain {
+		return a.Domain < b.Domain
+	}
+	if a.Nonce != b.Nonce {
+		return a.Nonce < b.Nonce
+	}
+	return a.Type < b.Type
+}
+
+func sortEvents(evs []*DomainEvent) {
+	sort.SliceStable(evs, func(i, j int) bool { return eventLess(evs[i], evs[j]) })
+}
+
 func (e *Engine) applyHistoricalLocked(ev *DomainEvent) error {
-	h := ev.Hash()
+	h := ev.RequestHash()
 	if ok, _ := e.store.HasEventHash(h); ok {
 		return nil
 	}
@@ -210,10 +222,12 @@ func (e *Engine) ExportAllEvents() ([][]byte, error) {
 }
 
 func (e *Engine) applyLocked(ev *DomainEvent, publish bool) (bool, error) {
-	if err := ValidateBasic(ev, time.Now().UnixMilli()); err != nil {
+	// Com política, a data que vale para um REGISTER é a do emissor, conferida em registerRank.
+	checkSkew := ev != nil && (ev.Type != TypeRegister || e.policy == nil)
+	if err := validateBasic(ev, time.Now().UnixMilli(), checkSkew); err != nil {
 		return false, err
 	}
-	h := ev.Hash()
+	h := ev.RequestHash()
 	if ok, _ := e.store.HasEventHash(h); ok {
 		return false, nil // dedup
 	}
@@ -263,28 +277,34 @@ func (e *Engine) applyLocked(ev *DomainEvent, publish bool) (bool, error) {
 }
 
 func (e *Engine) applyRegister(ev *DomainEvent, st *store.DomainState, h []byte, skipRate bool) (bool, error) {
-	if !skipRate && !e.allowRegisterRate(ev.OwnerPubkey, ev.Timestamp) {
+	// Com emissor, o limite por dono é dele.
+	if !skipRate && e.policy == nil && !e.allowRegisterRate(ev.OwnerPubkey, ev.Timestamp) {
 		_ = e.store.PutRejected(h, "rate limit REGISTER")
 		return false, fmt.Errorf("rate limit REGISTER (máx 5/hora por chave)")
 	}
+	rank, err := e.policy.registerRank(ev)
+	if err != nil {
+		return false, err
+	}
 	if st == nil {
-		if err := e.writeOwnership(ev, h, ev.OwnerPubkey); err != nil {
+		if err := e.writeOwnership(ev, h, ev.OwnerPubkey, rank); err != nil {
 			return false, err
 		}
 		return true, nil
 	}
-	// Conflito First-Valid-Wins: menor (ts, hash) vence.
-	cmp := WinnerREGISTER(ev.Timestamp, h, st.RegisterTS, st.RegisterHash)
+	// Mesmo pedido de novo: não pode desfazer UPDATE/TRANSFER posteriores.
+	if bytes.Equal(h, st.RegisterHash) {
+		return false, nil
+	}
+	// Conflito First-Valid-Wins: menor (rank, hash) vence. Com política, o rank é a data do
+	// emissor; sem ela, a data informada por quem pediu.
+	cmp := WinnerREGISTER(rank, h, st.RegisterTS, st.RegisterHash)
 	if len(st.RegisterHash) == 0 {
 		// Estado sem metadados de register — trata como já ocupado.
 		_ = e.store.PutRejected(h, "domain already registered")
 		return false, fmt.Errorf("domínio já registrado")
 	}
 	if cmp >= 0 {
-		// Existente vence ou empate (mesmo evento).
-		if bytes.Equal(h, st.RegisterHash) {
-			return false, nil
-		}
 		_ = e.store.PutRejected(h, "first-valid-wins loser")
 		return false, fmt.Errorf("domínio já registrado (First-Valid-Wins)")
 	}
@@ -293,7 +313,7 @@ func (e *Engine) applyRegister(ev *DomainEvent, st *store.DomainState, h []byte,
 		e.buf.Warnf("ledger", "rollback REGISTER %s — novo vencedor First-Valid-Wins", ev.Domain)
 	}
 	_ = e.store.PutRejected(st.RegisterHash, "superseded by earlier REGISTER")
-	if err := e.writeOwnership(ev, h, ev.OwnerPubkey); err != nil {
+	if err := e.writeOwnership(ev, h, ev.OwnerPubkey, rank); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -309,7 +329,7 @@ func (e *Engine) applyUpdate(ev *DomainEvent, st *store.DomainState) error {
 	if ev.Nonce != st.Nonce+1 {
 		return fmt.Errorf("nonce inválido: want %d got %d", st.Nonce+1, ev.Nonce)
 	}
-	return e.writeOwnership(ev, st.RegisterHash, st.Owner)
+	return e.writeOwnership(ev, st.RegisterHash, st.Owner, st.RegisterTS)
 }
 
 func (e *Engine) applyTransfer(ev *DomainEvent, st *store.DomainState) error {
@@ -369,19 +389,10 @@ func (e *Engine) applyTransfer(ev *DomainEvent, st *store.DomainState) error {
 	})
 }
 
-func (e *Engine) writeOwnership(ev *DomainEvent, regHash, owner []byte) error {
+func (e *Engine) writeOwnership(ev *DomainEvent, regHash, owner []byte, regTS int64) error {
 	ttl := ev.Records.TTL
 	if ttl == 0 {
 		ttl = DefaultTTL
-	}
-	regTS := ev.Timestamp
-	if ev.Type != TypeRegister {
-		if st, _ := e.store.GetState(ev.Domain); st != nil {
-			regTS = st.RegisterTS
-			if len(regHash) == 0 {
-				regHash = st.RegisterHash
-			}
-		}
 	}
 	st := &store.DomainState{
 		Domain:       ev.Domain,
@@ -426,6 +437,9 @@ func (e *Engine) allowRegisterRate(pub []byte, ts int64) bool {
 // SignAndApply cria evento assinado e aplica+publica.
 func (e *Engine) SignAndApply(priv ed25519.PrivateKey, typ byte, domain string, records Records, target []byte) (*DomainEvent, error) {
 	domain = NormalizeDomain(domain)
+	if typ == TypeRegister {
+		return e.signAndRegister(priv, domain, records)
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -435,8 +449,6 @@ func (e *Engine) SignAndApply(priv ed25519.PrivateKey, typ byte, domain string, 
 	}
 	var nonce uint64
 	switch typ {
-	case TypeRegister:
-		nonce = 0
 	case TypeUpdate, TypeTransfer:
 		if st == nil {
 			return nil, fmt.Errorf("domínio não registrado")
@@ -457,6 +469,29 @@ func (e *Engine) SignAndApply(priv ed25519.PrivateKey, typ byte, domain string, 
 		return nil, err
 	}
 	if _, err := e.applyLocked(ev, true); err != nil {
+		return nil, err
+	}
+	return ev, nil
+}
+
+// signAndRegister assina o pedido, obtém a autorização do emissor (quando há política) e aplica.
+func (e *Engine) signAndRegister(priv ed25519.PrivateKey, domain string, records Records) (*DomainEvent, error) {
+	ev := &DomainEvent{Type: TypeRegister, Domain: domain, Records: records, Timestamp: time.Now().UnixMilli()}
+	if err := ev.Sign(priv); err != nil {
+		return nil, err
+	}
+	// Fora do lock: a consulta ao emissor passa pela rede.
+	if p := e.Policy(); p != nil {
+		if e.granter == nil {
+			return nil, ErrNotIssued
+		}
+		g, err := e.granter(p, ev)
+		if err != nil {
+			return nil, err
+		}
+		ev.Grant = g
+	}
+	if _, err := e.Apply(ev); err != nil {
 		return nil, err
 	}
 	return ev, nil

@@ -11,7 +11,13 @@ if [ "$1" = "configure" ]; then
 	# Tudo que exige root acontece aqui, uma vez: privilégio de rede do Yggdrasil, DNS do
 	# sistema apontado para o resolver local e CA raiz no trust store. O usuário final não
 	# vê pedido de senha depois.
-	if ! BUSCALOGO_HOME="$HOME_DATA" "$BIN" -system-setup; then
+	# Atualização (marcada pelo prerm): mantém o DNS desligado se a pessoa desligou.
+	UPDATE=""
+	if [ -e "$HOME_DATA/.atualizando" ]; then
+		UPDATE="-update"
+		rm -f "$HOME_DATA/.atualizando"
+	fi
+	if ! BUSCALOGO_HOME="$HOME_DATA" "$BIN" -system-setup $UPDATE; then
 		echo "BuscaLogo DNS: AVISO — a preparação do sistema não terminou; veja as mensagens acima." >&2
 	fi
 

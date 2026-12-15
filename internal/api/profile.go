@@ -56,11 +56,20 @@ func dnsProfileBlocked(method, path string) bool {
 // PUT /api/config, que aceita o caminho do binário do Yggdrasil.
 func dnsProfileMayChange(path string) bool {
 	switch path {
+	case "/api/site/autorizar", "/api/site/registrar", "/api/site/endereco", "/api/site/dns", "/api/site/sair":
+		return true // conferem origem e autorização em site_registro.go
 	case "/api/ca/install-trust",
 		"/api/registry/sync",
 		"/api/registry/peers",
 		"/api/system/restart-network",
-		"/api/yggdrasil/setup-priv":
+		"/api/yggdrasil/setup-priv",
+		"/api/dns-update/check",
+		"/api/dns-update/enabled",
+		"/api/dominios/registrar",
+		"/api/dominios/endereco",
+		"/api/dominios/transferir",
+		"/api/dominios/codigo",
+		"/api/dominios/recuperar":
 		return true
 	case "/api/shutdown":
 		// Uso portátil no Linux: o app desktop encerra o daemon que ele mesmo abriu.
@@ -93,14 +102,70 @@ func foreignOrigin(r *http.Request) bool {
 // profileGate recusa, no perfil só-DNS, as rotas de contribuição/hospedagem.
 func (s *Server) profileGate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.profile == ProfileDNS {
+			// Só o app desktop pode exibir o painel dentro de outra página: um site que o
+			// escondesse em um quadro faria a pessoa clicar em "Registrar" sem ver.
+			w.Header().Set("Content-Security-Policy", "frame-ancestors 'self' http://127.0.0.1:* http://localhost:*")
+		}
 		if s.profile == ProfileDNS && dnsProfileBlocked(r.Method, r.URL.Path) {
 			writeErr(w, http.StatusNotFound, "indisponível no BuscaLogo DNS — instale o Agent completo para usar este recurso")
 			return
 		}
-		if s.profile == ProfileDNS && r.Method != http.MethodGet && r.Method != http.MethodHead && foreignOrigin(r) {
+		if s.profile == ProfileDNS && r.Method != http.MethodGet && r.Method != http.MethodHead && foreignOrigin(r) && !strings.HasPrefix(r.URL.Path, "/api/site/") {
 			writeErr(w, http.StatusForbidden, "ação permitida só pelo painel local")
+			return
+		}
+		// Páginas .bl podem ler a API local (CORS); os domínios da pessoa a identificariam.
+		if s.profile == ProfileDNS && strings.HasPrefix(r.URL.Path, "/api/dominios") && foreignOrigin(r) {
+			writeErr(w, http.StatusForbidden, "disponível só no painel local")
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// secretPath lista as rotas que entregam chaves, senhas ou registros internos.
+func secretPath(path string) bool {
+	switch path {
+	case "/api/yggdrasil/identity", "/api/account/export", "/api/account/import", "/api/config", "/api/p2p/config", "/api/scraper/config":
+		return true
+	}
+	return strings.HasPrefix(path, "/api/logs/")
+}
+
+// secretGate protege essas rotas, inclusive na leitura: só o painel deste computador, ou quem
+// tem a senha da API ou sessão própria. Estar alguém conectado no Agent não basta, porque a
+// porta pode estar aberta para a malha e sites .bl podem ler a API local.
+func (s *Server) secretGate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if secretPath(r.URL.Path) && r.Method != http.MethodOptions {
+			host, _, _ := net.SplitHostPort(r.RemoteAddr)
+			ip := net.ParseIP(host)
+			local := ip != nil && ip.IsLoopback() && r.Header.Get("X-Forwarded-For") == ""
+			if foreignOrigin(r) || r.Header.Get("Sec-Fetch-Site") == "cross-site" || !local && !s.tokenOK(r) && s.accountFromRequest(r) == nil {
+				writeErr(w, http.StatusForbidden, "disponível só no painel deste computador")
+				return
+			}
+		}
+		// Páginas .bl podem ler o que é público, mas não mudar nada (publicar pastas, trocar peers…).
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+		default:
+			web := strings.HasPrefix(r.Header.Get("Origin"), "http") || r.Header.Get("Origin") == "null"
+			if web && foreignOrigin(r) && r.URL.Path != "/api/scraper/tasks" && !strings.HasPrefix(r.URL.Path, "/api/site/") &&
+				!strings.EqualFold(originHost(r), r.Host) && !s.tokenOK(r) {
+				writeErr(w, http.StatusForbidden, "ação permitida só pelo painel local")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func originHost(r *http.Request) string {
+	u, err := url.Parse(r.Header.Get("Origin"))
+	if err != nil {
+		return ""
+	}
+	return u.Host
 }

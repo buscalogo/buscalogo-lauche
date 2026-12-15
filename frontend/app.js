@@ -1044,13 +1044,207 @@ function dnsHomeView(st, ygg, ca) {
   return ["ok", "Tudo funcionando", "Você já pode abrir os sites da rede BuscaLogo no seu navegador."];
 }
 
+let dnsHomeVersion = "";
+let dnsUpdatingUntil = 0;
+
 async function refreshDNSHome() {
   if (dnsHomeFixing) return;
   const get = url => fetch(url).then(r => (r.ok ? r.json() : null)).catch(() => null);
   const [st, ygg, ca] = await Promise.all([get("/api/status"), get("/api/yggdrasil/info"), get("/api/ca/status")]);
   if (dnsHomeFixing) return;
+  if (st?.version) {
+    // O programa se atualizou com a janela aberta: carrega o painel da versão nova.
+    if (dnsHomeVersion && dnsHomeVersion !== st.version) return location.reload();
+    dnsHomeVersion = st.version;
+  }
+  const upd = await refreshDNSUpdate();
+  if (upd?.state === "installing") dnsUpdatingUntil = Date.now() + 4 * 60 * 1000;
+  else if (upd && st) dnsUpdatingUntil = 0;
+  if (Date.now() < dnsUpdatingUntil) {
+    return setDNSHome("wait", "Atualizando…", "Uma versão nova está sendo instalada. Leva menos de um minuto.");
+  }
   const [state, title, text] = dnsHomeView(st, ygg, ca);
   setDNSHome(state, title, text);
+}
+
+// Cartão "Atualizações" dos detalhes técnicos. Devolve o estado, ou null com o serviço fora do ar.
+async function refreshDNSUpdate() {
+  const u = await fetch("/api/dns-update/status").then(r => (r.ok ? r.json() : null)).catch(() => null);
+  const card = $("#dns-update-card");
+  if (!u || !card) return u;
+  card.style.display = u.supported ? "" : "none";
+  const when = t => new Date(t).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
+  const busy = { checking: "Procurando versão nova…", downloading: "Baixando a versão nova…", installing: "Instalando…" }[u.state];
+  const lines = [busy || (u.error ? `Última tentativa: ${u.error}.` : u.last_check ? `Nenhuma versão nova (conferido em ${when(u.last_check)}).` : "Conferindo algumas vezes por dia.")];
+  if (u.updated_at) lines.push(`Atualizado da versão ${u.previous} em ${when(u.updated_at)}.`);
+  $("#dns-update-version").textContent = "v" + u.version;
+  $("#dns-update-text").textContent = lines.join(" ");
+  $("#dns-update-enabled").checked = u.enabled;
+  $("#dns-update-check").disabled = !!busy;
+  return u;
+}
+
+// ---- Meus domínios ----
+const domPost = async (path, body) => {
+  const r = await fetch("/api/dominios/" + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body || {}),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || "Não deu certo. Tente de novo.");
+  return d;
+};
+
+function domMsg(text, kind) {
+  $("#dom-msg").textContent = text;
+  $("#dom-msg").className = kind || "";
+}
+
+// Executa uma ação com o botão travado e mostra o resultado em uma frase.
+async function domRun(btn, busy, fn) {
+  btn.disabled = true;
+  domMsg(busy);
+  try {
+    domMsg(await fn(), "ok");
+  } catch (e) {
+    domMsg(e.message.charAt(0).toUpperCase() + e.message.slice(1), "bad");
+  }
+  btn.disabled = false;
+  refreshDomains();
+}
+
+async function refreshDomains() {
+  const d = await fetch("/api/dominios").then(r => (r.ok ? r.json() : null)).catch(() => null);
+  if (!d) return;
+  // Enquanto o registro não abre, quem não tem domínio nem vê o botão.
+  $("#dns-home-domains").style.display = d.ativo || d.dominios.length ? "" : "none";
+  $("#dom-form").style.display = d.ativo ? "" : "none";
+  if (d.chave) $("#dom-key").textContent = d.chave;
+  const list = $("#dom-list");
+  list.replaceChildren();
+  if (!d.dominios.length) {
+    list.append(Object.assign(document.createElement("p"), { textContent: "Você ainda não tem domínios." }));
+  }
+  for (const x of d.dominios) {
+    const item = Object.assign(document.createElement("div"), { className: "dom-item" });
+    const link = Object.assign(document.createElement("a"), { href: `https://${x.dominio}/`, target: "_blank", rel: "noopener", textContent: x.dominio });
+    const here = (x.enderecos || []).includes(d.meu_endereco);
+    const where = Object.assign(document.createElement("small"), { textContent: here ? "Aponta para este computador" : `Aponta para ${(x.enderecos || []).join(", ")}` });
+    const button = (text, fn) => {
+      const b = Object.assign(document.createElement("button"), { className: "btn small", textContent: text });
+      b.style.marginRight = "8px";
+      b.addEventListener("click", () => fn(b));
+      return b;
+    };
+    item.append(link, where,
+      button("Mudar endereço", b => domAsk(item, b, "Novo endereço (em branco = este computador)", "Salvar", v =>
+        domRun(b, "Mudando…", async () => { await domPost("endereco", { dominio: x.dominio, endereco: v }); return `Pronto, ${x.dominio} mudou de endereço.`; }))),
+      button("Transferir", b => domAsk(item, b, `Chave de quem vai receber ${x.dominio}. Não dá para desfazer.`, "Transferir para sempre", v =>
+        domRun(b, "Transferindo…", async () => { await domPost("transferir", { dominio: x.dominio, chave: v }); return `Pronto, ${x.dominio} foi transferido.`; }))));
+    list.append(item);
+  }
+}
+
+// Pede um valor dentro do próprio cartão (sem caixas de diálogo do navegador).
+function domAsk(item, opener, label, action, done) {
+  item.querySelector("form")?.remove();
+  const f = document.createElement("form");
+  f.className = "dom-row";
+  f.style.marginTop = "10px";
+  const input = Object.assign(document.createElement("input"), { autocomplete: "off", spellcheck: false });
+  input.setAttribute("aria-label", label);
+  const text = Object.assign(document.createElement("p"), { textContent: label });
+  text.style.flex = "1 0 100%";
+  f.append(text, input, Object.assign(document.createElement("button"), { className: "btn green", textContent: action }));
+  f.addEventListener("submit", e => { e.preventDefault(); done(input.value.trim()); });
+  item.append(f);
+  input.focus();
+}
+
+function openDomains() {
+  document.body.classList.add("dom-open");
+  $("#dom").style.display = "";
+  refreshDomains();
+}
+
+// registro.bl manda para cá com #registrar=nome.bl: o nome vem preenchido, mas só vale se a
+// pessoa clicar em Registrar.
+function domFromLink() {
+  if (location.hash === "#dominios") {
+    history.replaceState(null, "", location.pathname);
+    openDomains();
+    return;
+  }
+  const m = location.hash.match(/^#registrar=([a-z0-9-]{1,63})(\.bl|\.lo)$/);
+  if (!m) return;
+  history.replaceState(null, "", location.pathname);
+  $("#dom-name").value = m[1];
+  $("#dom-tld").value = m[2];
+  openDomains();
+  domMsg(`Clique em Registrar para confirmar ${m[1]}${m[2]}.`);
+  $("#dom-register").focus();
+}
+
+function initDomains() {
+  $("#dns-home-domains").addEventListener("click", openDomains);
+  $("#dom-back").addEventListener("click", () => {
+    document.body.classList.remove("dom-open");
+    $("#dom").style.display = "none";
+    $("#dom-code").textContent = "";
+    $("#dom-code").style.display = $("#dom-save").style.display = "none";
+    $("#dom-show").style.display = "";
+    domMsg("");
+  });
+  $("#dom-form").addEventListener("submit", e => {
+    e.preventDefault();
+    const name = $("#dom-name").value.trim().toLowerCase().replace(/\.(bl|lo)$/, "") + $("#dom-tld").value;
+    domRun($("#dom-register"), "Registrando…", async () => {
+      await domPost("registrar", { dominio: name, endereco: $("#dom-addr").value });
+      $("#dom-name").value = $("#dom-addr").value = "";
+      return `Pronto, ${name} é seu. Guarde o código de recuperação abaixo.`;
+    });
+  });
+  $("#dom-show").addEventListener("click", async () => {
+    try {
+      $("#dom-code").textContent = (await domPost("codigo")).codigo;
+      $("#dom-code").style.display = $("#dom-save").style.display = "";
+      $("#dom-show").style.display = "none";
+      refreshDomains();
+    } catch (e) { domMsg(e.message, "bad"); }
+  });
+  $("#dom-save").addEventListener("click", () => {
+    const text = `Código de recuperação dos meus domínios BuscaLogo\r\n\r\n${$("#dom-code").textContent}\r\n\r\nQuem tiver este código pode tomar os domínios. Não envie a ninguém.\r\n`;
+    const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(new Blob([text], { type: "text/plain" })), download: "codigo-dominios-buscalogo.txt" });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+  $("#dom-recover-go").addEventListener("click", e => domRun(e.currentTarget, "Recuperando…", async () => {
+    await domPost("recuperar", { codigo: $("#dom-recover").value });
+    $("#dom-recover").value = "";
+    return "Pronto, seus domínios estão neste computador.";
+  }));
+  window.addEventListener("hashchange", domFromLink);
+  refreshDomains();
+  setInterval(() => { if (document.visibilityState !== "hidden" && !document.querySelector("#dom-list form")) refreshDomains(); }, 10000);
+  domFromLink();
+}
+
+function initDNSUpdate() {
+  $("#tab-network").prepend($("#dns-update-card"));
+  $("#dns-update-check").addEventListener("click", async () => {
+    await fetch("/api/dns-update/check", { method: "POST" }).catch(() => null);
+    refreshDNSUpdate();
+  });
+  $("#dns-update-enabled").addEventListener("change", async e => {
+    const r = await fetch("/api/dns-update/enabled", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: e.target.checked }),
+    }).catch(() => null);
+    if (!r?.ok) toast("Não deu para salvar. Tente de novo.", 4000);
+    refreshDNSUpdate();
+  });
 }
 
 function setDNSHome(state, title, text) {
@@ -1098,6 +1292,8 @@ async function fixDNSHome() {
 
 function initDNSHome() {
   $("#dns-home").style.display = "";
+  initDNSUpdate();
+  initDomains();
   $("#dns-home-fix").addEventListener("click", fixDNSHome);
   $("#dns-home-details").addEventListener("click", e => {
     const open = document.body.classList.toggle("dns-details");
