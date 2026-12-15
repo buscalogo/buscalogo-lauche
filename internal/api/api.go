@@ -57,6 +57,10 @@ type Server struct {
 	p2pdomain *p2pdomain.Service
 	ca        *ca.Authority
 	srv       *http.Server
+	// profile identifica o produto ("" = Agent completo, "dns" = cliente só-DNS).
+	profile string
+	// rootPEM fornece a rootCA pública quando não há Authority nem gerenciador de sites.
+	rootPEM func() []byte
 
 	portsMu    sync.Mutex
 	portsCache netcheck.Summary
@@ -79,7 +83,7 @@ func New(cfg *config.Config, buf *logx.Buffer, cdns *coredns.Service, y *yggdras
 	s.routes(mux)
 	s.srv = &http.Server{
 		Addr:              cfg.API.Listen,
-		Handler:           s.hostGuard(s.corsLocal(s.mutationAuth(mux))),
+		Handler:           s.hostGuard(s.corsLocal(s.mutationAuth(s.profileGate(mux)))),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	return s
@@ -365,6 +369,7 @@ type statusResp struct {
 	Autostart bool           `json:"autostart"`
 	Config    config.Data    `json:"config"`
 	Network   any            `json:"network,omitempty"`
+	Profile   string         `json:"profile,omitempty"`
 }
 
 type webInfo struct {
@@ -437,6 +442,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		Autostart: autostart.IsEnabled(),
 		Config:    s.cfg.PublicSnapshot(),
 		Network:   s.networkPortsSummary(actualPort, false),
+		Profile:   s.profile,
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -877,6 +883,20 @@ func (s *Server) handleAccountLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAccountMe(w http.ResponseWriter, r *http.Request) {
+	if s.account == nil && s.profile == ProfileDNS {
+		// Cliente só-DNS: não existe conta; o painel abre direto, sem cadastro/login.
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":               true,
+			"profile":          s.profile,
+			"account_disabled": true,
+			"logged_in":        false,
+			"has_account":      false,
+			"setup_required":   false,
+			"login_required":   false,
+			"locked":           false,
+		})
+		return
+	}
 	if s.account == nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":             true,
@@ -1859,11 +1879,22 @@ func (s *Server) stopAllAndExit() {
 	if s.p2pdomain != nil {
 		_ = s.p2pdomain.Stop()
 	}
-	_ = s.sites.Stop()
-	_ = s.coredns.Stop()
-	_ = s.couchdb.Stop()
-	_ = s.scraper.Stop()
-	_ = s.ygg.Stop()
+	// Serviços opcionais são nil nos perfis enxutos (registry, buscalogo-dns).
+	if s.sites != nil {
+		_ = s.sites.Stop()
+	}
+	if s.coredns != nil {
+		_ = s.coredns.Stop()
+	}
+	if s.couchdb != nil {
+		_ = s.couchdb.Stop()
+	}
+	if s.scraper != nil {
+		_ = s.scraper.Stop()
+	}
+	if s.ygg != nil {
+		_ = s.ygg.Stop()
+	}
 	s.killOrphanServices()
 	s.buf.Infof("api", "encerrado")
 	os.Exit(0)
@@ -1890,11 +1921,22 @@ func (s *Server) stopServicesForRestart() {
 	if s.p2p != nil {
 		s.p2p.Stop()
 	}
-	_ = s.sites.Stop()
-	_ = s.coredns.Stop()
-	_ = s.couchdb.Stop()
-	_ = s.scraper.Stop()
-	_ = s.ygg.Stop()
+	// Serviços opcionais são nil nos perfis enxutos (registry, buscalogo-dns).
+	if s.sites != nil {
+		_ = s.sites.Stop()
+	}
+	if s.coredns != nil {
+		_ = s.coredns.Stop()
+	}
+	if s.couchdb != nil {
+		_ = s.couchdb.Stop()
+	}
+	if s.scraper != nil {
+		_ = s.scraper.Stop()
+	}
+	if s.ygg != nil {
+		_ = s.ygg.Stop()
+	}
 }
 
 func daemonArgs(daemon string) []string {

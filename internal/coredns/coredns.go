@@ -19,6 +19,8 @@ type Service struct {
 	cfg  *config.Config
 	buf  *logx.Buffer
 	proc *process.Managed
+
+	embedded *embeddedResolver // não-nil: resolver no próprio processo (ver NewEmbedded)
 }
 
 func New(cfg *config.Config, buf *logx.Buffer) *Service {
@@ -26,6 +28,9 @@ func New(cfg *config.Config, buf *logx.Buffer) *Service {
 }
 
 func (s *Service) BinaryPath() (string, error) {
+	if s.embedded != nil {
+		return "", fmt.Errorf("resolver embutido: não há binário do CoreDNS")
+	}
 	// Em instalações .deb os binários ficam em /opt/buscalogo/data/bin/ e já têm capabilities.
 	for _, candidate := range []string{
 		"/opt/buscalogo/data/bin/coredns",
@@ -55,6 +60,9 @@ func (s *Service) CorefilePath() (string, error) {
 }
 
 func (s *Service) WriteCorefile() (string, error) {
+	if s.embedded != nil {
+		return "", s.embedded.reload()
+	}
 	path, err := s.CorefilePath()
 	if err != nil {
 		return "", err
@@ -136,6 +144,9 @@ func MergeHostsFiles() (string, error) {
 
 // RefreshMergedHosts atualiza bl.hosts sem reescrever o Corefile.
 func (s *Service) RefreshMergedHosts() error {
+	if s.embedded != nil {
+		return s.embedded.reload()
+	}
 	_, err := MergeHostsFiles()
 	return err
 }
@@ -189,6 +200,9 @@ func renderCorefile(addr, cacheDir string, upstreams, yggdns []string, yggEnable
 }
 
 func (s *Service) Start() error {
+	if s.embedded != nil {
+		return s.embedded.start()
+	}
 	binary, err := s.BinaryPath()
 	if err != nil {
 		return err
@@ -222,6 +236,10 @@ func (s *Service) cleanupOldProcesses() error {
 }
 
 func (s *Service) Stop() error {
+	if s.embedded != nil {
+		s.embedded.halt()
+		return nil
+	}
 	if s.proc == nil {
 		return nil
 	}
@@ -229,6 +247,10 @@ func (s *Service) Stop() error {
 }
 
 func (s *Service) Restart() error {
+	if s.embedded != nil {
+		s.embedded.halt()
+		return s.embedded.start()
+	}
 	if _, err := s.WriteCorefile(); err != nil {
 		return err
 	}
@@ -239,6 +261,9 @@ func (s *Service) Restart() error {
 }
 
 func (s *Service) Status() process.Status {
+	if s.embedded != nil {
+		return s.embedded.status()
+	}
 	if s.proc == nil {
 		return process.Status{Name: "CoreDNS", State: process.StateStopped}
 	}

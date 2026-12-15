@@ -573,6 +573,35 @@ func (c *Config) ApplyRegistryNodeDefaults() error {
 	return nil
 }
 
+// ApplyDNSClientDefaults força o perfil "só usar a rede" (buscalogo-dns):
+// mesh Ygg + ledger (somente leitura, para resolver .bl/.lo) + CoreDNS.
+// Sem scraper, CouchDB, busca P2P nem hospedagem de sites — o nó não contribui,
+// apenas navega. As mudanças valem em memória; nada é gravado no config.yaml.
+func (c *Config) ApplyDNSClientDefaults() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	falseV := false
+	trueV := true
+	c.Scraper.Enabled = false
+	c.CouchDB.Enabled = false
+	c.P2P.Enabled = &falseV
+	c.Registry.Enabled = &trueV
+	c.Yggdrasil.Enabled = true
+	c.DNS.Enabled = true
+	// Cliente nunca expõe DNS nem sites para a malha.
+	c.DNS.ExternalListen = false
+	c.Web.ExternalListen = false
+	c.Web.TLS.Enabled = false
+	if c.Node.Name == "" || c.Node.Name == "BuscaLogo Node" || c.Node.Name == "buscalogo" {
+		c.Node.Name = "buscalogo-dns"
+	}
+	if strings.TrimSpace(c.Registry.BootstrapURL) == "" {
+		c.Registry.BootstrapURL = DefaultRegistryBootstrapURL
+	}
+	applyRegistryDefaults(&c.Registry)
+	return nil
+}
+
 // DefaultRegistry retorna a configuração padrão do ledger .bl.
 func DefaultRegistry() Registry {
 	en := true

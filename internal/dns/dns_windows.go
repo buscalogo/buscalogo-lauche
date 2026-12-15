@@ -6,8 +6,12 @@ import (
 	"fmt"
 	"net"
 	"os/exec"
+	"slices"
 	"strings"
+	"syscall"
 	"time"
+
+	"golang.org/x/sys/windows/registry"
 
 	"buscalogo-agent/internal/config"
 	"buscalogo-agent/internal/ledger"
@@ -15,6 +19,9 @@ import (
 )
 
 const nrptDisplayPrefix = "BuscaLogo"
+
+// Regras NRPT locais (as de GPO ficam em outra chave).
+const nrptRegistryKey = `SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig`
 
 // Detect — Windows: porta 53, elevação Admin, regras NRPT (.bl → 127.0.0.1).
 func Detect(cfg *config.Config) SystemInfo {
@@ -81,23 +88,38 @@ func psQuote(s string) string {
 
 func runPowerShell(script string) (string, error) {
 	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }
 
 func nrptHas(namespace string) (bool, error) {
-	name := nrptDisplayName(namespace)
-	script := fmt.Sprintf(`
-$ns = %s
-$name = %s
-$r = Get-DnsClientNrptRule -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq $name -or $_.Namespace -eq $ns }
-if ($r) { 'yes' } else { 'no' }
-`, psQuote(namespace), psQuote(name))
-	out, err := runPowerShell(script)
-	if err != nil {
-		return false, fmt.Errorf("NRPT consulta: %w (%s)", err, out)
+	// Lê direto do registro: o painel consulta isto em laço e cada PowerShell custa ~1s de CPU.
+	root, err := registry.OpenKey(registry.LOCAL_MACHINE, nrptRegistryKey, registry.ENUMERATE_SUB_KEYS)
+	if err == registry.ErrNotExist {
+		return false, nil
 	}
-	return strings.Contains(out, "yes"), nil
+	if err != nil {
+		return false, fmt.Errorf("NRPT consulta: %w", err)
+	}
+	defer root.Close()
+	ids, err := root.ReadSubKeyNames(-1)
+	if err != nil {
+		return false, fmt.Errorf("NRPT consulta: %w", err)
+	}
+	for _, id := range ids {
+		k, err := registry.OpenKey(root, id, registry.QUERY_VALUE)
+		if err != nil {
+			continue
+		}
+		names, _, _ := k.GetStringsValue("Name")
+		server, _, _ := k.GetStringValue("GenericDNSServers")
+		k.Close()
+		if server == "127.0.0.1" && slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, namespace) }) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func nrptEnsure(namespace string) error {
@@ -217,3 +239,23 @@ func (m *Manager) EnsureSystemIntegration() {
 		m.buf.Infof("dns", "NRPT %s reaplicado", ns)
 	}
 }
+
+// SetupSystem (instalador, Administrador) grava o modo sistema e as regras NRPT sem subir o
+// resolver: quem escuta em 127.0.0.1:53 é o serviço, iniciado em seguida.
+func (m *Manager) SetupSystem() error {
+	m.cfg.DNS.Mode = "system"
+	m.cfg.DNS.Port = 53
+	if err := m.cfg.Save(); err != nil {
+		return err
+	}
+	for _, ns := range searchNamespaces(m.cfg) {
+		if err := nrptEnsure(ns); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// TeardownSystem (desinstalador) remove as regras NRPT. Os nomes .bl/.lo voltam a ser
+// resolvidos pelo DNS normal da máquina.
+func (m *Manager) TeardownSystem() error { return nrptRemoveAll() }

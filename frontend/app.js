@@ -70,7 +70,25 @@ async function refreshCAStatus() {
     const appTrust = !!j.app_trust_installed;
     const mode = j.leaf_mode || "—";
     const caOK = mode === "ca";
-    if (badge) {
+    if (dnsProfileApplied && j.user_trust_external) {
+      // Serviço do sistema: o app desktop instala a CA nos navegadores de cada usuário.
+      if (badge) {
+        badge.textContent = trust ? "Certificado instalado" : "Certificado pendente";
+        badge.className = trust ? "badge green" : "badge";
+      }
+      if (hint) {
+        hint.textContent = (trust ? "Raiz no sistema. " : "Raiz ainda não no sistema. ")
+          + "Nos navegadores, o BuscaLogo DNS instala sozinho ao abrir (ou pelo ícone na bandeja).";
+      }
+      const install = $("#ca-install-trust");
+      if (install) install.style.display = "none";
+      return;
+    }
+    if (badge && dnsProfileApplied) {
+      const ok = trust && browserTrust;
+      badge.textContent = ok ? "Certificado instalado" : (trust ? "Falta nos navegadores" : "Certificado pendente");
+      badge.className = ok ? "badge green" : "badge";
+    } else if (badge) {
       if (caOK && trust && browserTrust && appTrust) {
         badge.textContent = "HTTPS CA ok";
         badge.className = "badge green";
@@ -88,7 +106,10 @@ async function refreshCAStatus() {
         badge.className = "badge";
       }
     }
-    if (hint) {
+    if (hint && dnsProfileApplied && trust && browserTrust) {
+      hint.textContent = "Os sites .bl e .lo abrem em HTTPS sem aviso. Se o navegador já estava aberto, feche e abra de novo.";
+      hint.style.color = "";
+    } else if (hint) {
       const parts = [];
       parts.push(trust ? "Raiz no SO." : "Raiz ainda não no SO.");
       parts.push(browserTrust
@@ -201,7 +222,7 @@ async function fetchStatus() {
     currentConfig = d.config || {};
     if (!configDirty) fillConfig(d.config);
     renderSystrayWarning(d.systray);
-    if (d.version) $("#version").textContent = `BuscaLogo Agent v${d.version}`;
+    if (d.version) $("#version").textContent = `${d.profile === "dns" ? "BuscaLogo DNS" : "BuscaLogo Agent"} v${d.version}`;
     if (now - lastUpdatePollAt > 30000) {
       lastUpdatePollAt = now;
       refreshUpdateStatus();
@@ -356,6 +377,30 @@ async function refreshNetworkPorts() {
   }
 }
 
+// Cliente só-DNS: quem usa é o usuário final, então a aba fala em "funciona ou não"
+// e esconde o que só interessa a quem administra um nó.
+function simplifyDNSTab(d, win) {
+  const on = d.dns_mode === "system";
+  const running = d.coredns_status?.state === "running";
+  $("#dns-status-mode").textContent = on ? "Todo o computador" : "Desligado";
+  $("#dns-enable").textContent = "Ativar neste computador";
+  $("#dns-disable").textContent = "Desativar";
+  $("#dns-hint").textContent = !on
+    ? "Desativado: os sites .bl e .lo não abrem neste computador."
+    : running
+      ? "Os sites .bl e .lo abrem em qualquer navegador. O resto da internet continua usando o seu DNS normal."
+      : "O DNS BuscaLogo está parado. Tentando iniciar de novo…";
+  if (!win) return;
+  // No Windows só .bl/.lo chegam ao resolver (sem upstreams), que roda no próprio serviço.
+  for (const sel of ["#dns-upstreams", "#dns-corefile"]) {
+    const box = $(sel)?.closest("details");
+    if (box) box.style.display = "none";
+  }
+  const priv = $("#ygg-priv")?.closest(".card");
+  if (priv) priv.style.display = "none";
+  $("#dns-sys-port53").textContent = running ? "em uso pelo BuscaLogo" : "—";
+}
+
 async function fetchDNSStatus() {
   try {
     const r = await fetch("/api/dns/status");
@@ -424,6 +469,7 @@ async function fetchDNSStatus() {
         ? "Modo B ativo: CoreDNS em 127.0.0.1:53 + NRPT (.bl/.lo \u2192 127.0.0.1). Teste: nslookup algo.bl 127.0.0.1"
         : "Modo B ativo: coredns em 127.0.0.1:53 + resolvedor integrado. Revers\u00edvel a qualquer momento.";
     }
+    if (dnsProfileApplied) simplifyDNSTab(d, win);
     $("#dns-enable").disabled = d.dns_mode === "system";
     $("#dns-disable").disabled = d.dns_mode !== "system";
 
@@ -968,8 +1014,156 @@ function setSetupGate(locked, mode) {
   if (login) login.style.display = locked && mode === "login" ? "block" : "none";
 }
 
+// Perfil só-DNS (buscalogo-dns): sem conta, sem abas de contribuição/hospedagem.
+let dnsProfileApplied = false;
+// ---- Tela única do BuscaLogo DNS ----
+// Fala só o que a pessoa precisa saber: está funcionando? o que eu faço?
+let dnsHomeFixing = false;
+
+function dnsHomeView(st, ygg, ca) {
+  if (!st) {
+    return ["off", "O BuscaLogo está parado", "Clique em consertar. Se não resolver, reinicie o computador."];
+  }
+  const svc = st.services || {};
+  if (st.dns_mode !== "system") {
+    return ["off", "O BuscaLogo está desligado", "Clique em consertar para voltar a abrir os sites da rede."];
+  }
+  if (ca && !ca.system_trust_installed) {
+    return ["off", "Falta um ajuste", "Clique em consertar para os sites abrirem sem aviso de segurança."];
+  }
+  if (svc.yggdrasil?.state !== "running" || svc.coredns?.state !== "running") {
+    return ["off", "A conexão parou", "Estamos tentando de novo. Se demorar, clique em consertar."];
+  }
+  const online = (ygg?.info?.peers || []).some(p => p.uptime > 0);
+  if (!online) {
+    return ["wait", "Conectando…", "Se demorar mais de um minuto, veja se a sua internet está funcionando."];
+  }
+  if (!(svc.registry_gossip?.addrs || []).length) {
+    return ["wait", "Conectando…", "Isso leva poucos segundos."];
+  }
+  return ["ok", "Tudo funcionando", "Você já pode abrir os sites da rede BuscaLogo no seu navegador."];
+}
+
+async function refreshDNSHome() {
+  if (dnsHomeFixing) return;
+  const get = url => fetch(url).then(r => (r.ok ? r.json() : null)).catch(() => null);
+  const [st, ygg, ca] = await Promise.all([get("/api/status"), get("/api/yggdrasil/info"), get("/api/ca/status")]);
+  if (dnsHomeFixing) return;
+  const [state, title, text] = dnsHomeView(st, ygg, ca);
+  setDNSHome(state, title, text);
+}
+
+function setDNSHome(state, title, text) {
+  $("#dns-home-dot").dataset.state = state;
+  $("#dns-home-title").textContent = title;
+  $("#dns-home-text").textContent = text;
+}
+
+// Um botão só: refaz o que estiver faltando (certificado, DNS) e religa a rede.
+async function fixDNSHome() {
+  const btn = $("#dns-home-fix");
+  const label = btn.textContent;
+  dnsHomeFixing = true;
+  btn.disabled = true;
+  btn.textContent = "Consertando…";
+  setDNSHome("wait", "Consertando…", "Pode levar até um minuto. Não feche esta janela.");
+  const json = async (url, opts) => {
+    const r = await fetch(url, opts);
+    if (!r.ok) throw new Error(`${url}: ${r.status}`);
+    return r.json();
+  };
+  // Cada passo é independente: um que falhe não impede os outros.
+  let failed = false;
+  const step = async fn => {
+    try { await fn(); } catch (e) { failed = true; console.warn("consertar:", e); }
+  };
+  await step(async () => {
+    const ca = await json("/api/ca/status");
+    if (!ca.system_trust_installed) await json("/api/ca/install-trust", { method: "POST" });
+  });
+  await step(async () => {
+    const st = await json("/api/status");
+    if (st.dns_mode !== "system") await json("/api/dns/enable-system", { method: "POST" });
+  });
+  await step(() => json("/api/system/restart-network", { method: "POST" }));
+  await new Promise(r => setTimeout(r, 3000));
+  dnsHomeFixing = false;
+  btn.disabled = false;
+  btn.textContent = label;
+  await refreshDNSHome();
+  if (failed && $("#dns-home-dot").dataset.state !== "ok") {
+    toast("Não deu para consertar tudo. Reinicie o computador e tente de novo.", 8000);
+  }
+}
+
+function initDNSHome() {
+  $("#dns-home").style.display = "";
+  $("#dns-home-fix").addEventListener("click", fixDNSHome);
+  $("#dns-home-details").addEventListener("click", e => {
+    const open = document.body.classList.toggle("dns-details");
+    e.currentTarget.setAttribute("aria-expanded", String(open));
+    e.currentTarget.textContent = open ? "Esconder detalhes" : "Detalhes técnicos";
+  });
+  // No app de Linux o painel vive em um iframe: quem abre o navegador é a janela de fora.
+  $("#dns-home-open").addEventListener("click", e => {
+    if (window.parent === window) return;
+    e.preventDefault();
+    window.parent.postMessage({ type: "buscalogo-open-home" }, "*");
+  });
+  refreshDNSHome();
+  setInterval(() => {
+    if (document.visibilityState !== "hidden") refreshDNSHome();
+  }, 4000);
+}
+
+function applyDNSProfile() {
+  if (dnsProfileApplied) return;
+  dnsProfileApplied = true;
+  document.body.classList.add("profile-dns");
+  initDNSHome();
+  // Quem só usa a rede precisa de duas coisas: a malha (Rede) e o resolver (DNS).
+  document.querySelectorAll(".tab").forEach(tab => {
+    if (!["network", "dns"].includes(tab.dataset.tab)) tab.style.display = "none";
+  });
+  // Identidade (exportar/importar) e abrir o DNS para a malha são coisas de quem opera um nó.
+  const idCard = $("#ygg-export")?.closest(".card");
+  if (idCard) idCard.style.display = "none";
+  const dnsExternal = $("#dns-external");
+  if (dnsExternal) dnsExternal.style.display = "none";
+  document.querySelector('.tab[data-tab="network"]')?.click();
+  document.title = "BuscaLogo DNS";
+  // Troca só o texto do nome do produto, preservando os elementos (versão, links).
+  document.querySelectorAll("header, footer").forEach(root => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      walker.currentNode.data = walker.currentNode.data.replace("BuscaLogo Agent", "BuscaLogo DNS");
+    }
+  });
+  // O cartão da CA mora na aba Sites (escondida aqui): leva para a aba DNS, sem "renovar".
+  const caCard = $("#ca-badge")?.closest(".card");
+  const dnsTab = $("#tab-dns");
+  if (caCard && dnsTab) {
+    dnsTab.appendChild(caCard);
+    const title = caCard.querySelector("h2");
+    if (title) title.textContent = "Certificado da rede (CA BuscaLogo)";
+    const renew = $("#ca-renew");
+    if (renew) renew.style.display = "none";
+    const hints = caCard.querySelectorAll("p.hint");
+    if (hints[0]) hints[0].textContent = "Os sites .bl / .lo usam HTTPS assinado pela CA BuscaLogo. Com a raiz instalada, eles abrem sem aviso de certificado.";
+    if (hints[1] && hints[1].id !== "ca-status-hint") hints[1].style.display = "none";
+    const install = $("#ca-install-trust");
+    if (install) install.textContent = "Instalar certificado (sistema + navegadores)";
+  }
+  refreshCAStatus();
+}
+
 function applyAccountMe(d) {
   d = d || {};
+  if (d.profile === "dns" || d.account_disabled === true) {
+    applyDNSProfile();
+    setSetupGate(false, "");
+    return;
+  }
   const hasAccount = d.has_account === true;
   const loggedIn = d.logged_in === true;
   if (!hasAccount) {
@@ -1980,7 +2174,11 @@ async function doYggPriv() {
 async function doDNS(action) {
   const btn = action === "enable-system" ? $("#dns-enable") : $("#dns-disable");
   const win = /win/i.test(navigator.platform || "") || /Windows/i.test(navigator.userAgent || "");
-  if (!confirm(action === "enable-system"
+  if (!confirm(dnsProfileApplied && win
+    ? (action === "enable-system"
+      ? "Voltar a abrir os sites .bl e .lo neste computador?"
+      : "Desativar? Os sites .bl e .lo deixam de abrir neste computador até você ativar de novo.")
+    : action === "enable-system"
     ? (win
       ? "Ativar DNS no sistema (Windows)? O Agent precisa estar como Administrador: CoreDNS na porta 53 + regra NRPT para .bl/.lo."
       : "Ativar DNS no sistema? Ser\u00e1 pedida senha (root) para: setcap no coredns e integra\u00e7\u00e3o do resolvedor.")
@@ -2471,8 +2669,9 @@ document.body.classList.add("setup-locked");
 bootAccountGate().then(() => {
   fetchStatus();
   fetchDNSStatus();
-  renderSites();
   refreshRegistry();
+  if (dnsProfileApplied) return; // sites e extensão não existem no perfil só-DNS
+  renderSites();
   refreshExtensionInfo();
 });
 document.querySelectorAll("[id^='cfg-']").forEach(el => {

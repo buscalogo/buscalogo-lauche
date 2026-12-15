@@ -10,7 +10,8 @@ type UserTrustResult struct {
 	Bundle   string   `json:"bundle,omitempty"`
 }
 
-func BrowserTrustInstalled() bool { return false }
+// BrowserTrustInstalled: no Windows os navegadores usam o repositório de raízes do sistema.
+func BrowserTrustInstalled() bool { return SystemTrustInstalled() }
 
 func BrowserTrustProfiles() []string { return nil }
 

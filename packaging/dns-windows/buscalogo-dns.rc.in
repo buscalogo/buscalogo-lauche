@@ -1,0 +1,28 @@
+#include <winver.h>
+#pragma code_page(65001)
+1 ICON "app.ico"
+1 24 "app.manifest"
+1 VERSIONINFO
+FILEVERSION @VERC@,0
+PRODUCTVERSION @VERC@,0
+FILEOS 0x40004L
+FILETYPE 0x1L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "041604B0"
+    BEGIN
+      VALUE "CompanyName", "BuscaLogo"
+      VALUE "FileDescription", "BuscaLogo DNS"
+      VALUE "FileVersion", "@VER@"
+      VALUE "InternalName", "buscalogo-dns"
+      VALUE "OriginalFilename", "buscalogo-dns.exe"
+      VALUE "ProductName", "BuscaLogo DNS"
+      VALUE "ProductVersion", "@VER@"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0416, 1200
+  END
+END

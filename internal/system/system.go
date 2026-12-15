@@ -48,7 +48,20 @@ func RunPrivileged(buf appender, name string, args ...string) ([]byte, error) {
 				fmt.Fprintf(buf, "[system] pkexec %s\n", display)
 			}
 			full := append([]string{name}, args...)
-			return runWithTimeout(context.Background(), "pkexec", full...)
+			out, err := runWithTimeout(context.Background(), "pkexec", full...)
+			// 127 = pkexec não conseguiu autenticar (sem agente polkit nesta sessão, ex.: processo
+			// iniciado fora da sessão gráfica). Tenta sudo sem senha antes de desistir.
+			// 126 = o usuário fechou o diálogo: respeita a recusa, sem alternativa.
+			if exitCode(err) == 127 && HasCommand("sudo") {
+				if buf != nil {
+					fmt.Fprintf(buf, "[system] pkexec sem agente — sudo -n %s\n", display)
+				}
+				sudoArgs := append([]string{"-n", "--", name}, args...)
+				if out2, err2 := runWithTimeout(context.Background(), "sudo", sudoArgs...); err2 == nil {
+					return out2, nil
+				}
+			}
+			return out, err
 		}
 	}
 	if HasCommand("sudo") {
@@ -83,4 +96,13 @@ func runWithTimeout(ctx context.Context, name string, args ...string) ([]byte, e
 
 type appender interface {
 	Write(p []byte) (int, error)
+}
+
+// exitCode devolve o código de saída do comando (-1 se não for erro de saída).
+func exitCode(err error) int {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return ee.ExitCode()
+	}
+	return -1
 }

@@ -77,6 +77,8 @@ func Open(engine, path string) (Store, error) {
 	switch engine {
 	case "badger":
 		return OpenBadger(path)
+	case "badger-compact":
+		return OpenBadgerCompact(path)
 	case "sqlite":
 		return OpenSQLite(path)
 	default:

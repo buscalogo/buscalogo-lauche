@@ -25,6 +25,7 @@ func isDaemonBinary(name string) bool {
 	name = strings.TrimSuffix(strings.ToLower(name), ".exe")
 	return name == "buscalogo-agentd" ||
 		strings.HasPrefix(name, "buscalogo-agentd") ||
+		name == "buscalogo-dnsd" ||
 		name == "buscalogo-registry" ||
 		strings.HasPrefix(name, "buscalogo-registry")
 }

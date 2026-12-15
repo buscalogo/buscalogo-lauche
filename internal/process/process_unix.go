@@ -159,3 +159,6 @@ func ppidOf(pid int) int {
 	}
 	return ppid
 }
+
+// bindToParent: no Unix os órfãos são varridos por KillExistingByBinary no próximo início.
+func bindToParent(_ *exec.Cmd) error { return nil }

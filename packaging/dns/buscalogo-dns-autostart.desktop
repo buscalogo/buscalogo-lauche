@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=BuscaLogo DNS
+Comment=Ícone do BuscaLogo DNS na bandeja
+Exec=/opt/buscalogo-dns/launch.sh --autostart
+Icon=/opt/buscalogo-dns/buscalogo-dns.png
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

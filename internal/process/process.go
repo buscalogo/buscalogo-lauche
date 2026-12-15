@@ -159,6 +159,9 @@ func (m *Managed) spawnLocked() error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	if err := bindToParent(cmd); err != nil {
+		m.buf.Warnf(m.opts.LogSource, "%s pode ficar órfão se o BuscaLogo cair: %v", m.opts.Name, err)
+	}
 	m.cmd = cmd
 	m.startedAt = time.Now()
 	m.state = StateRunning

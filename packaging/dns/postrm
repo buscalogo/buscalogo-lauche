@@ -1,0 +1,14 @@
+#!/bin/bash
+set -e
+if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+	if command -v systemctl >/dev/null 2>&1; then
+		systemctl disable buscalogo-dns.service >/dev/null 2>&1 || true
+		systemctl daemon-reload || true
+	fi
+	rm -rf /opt/buscalogo-dns
+	# Identidade da malha e cache do ledger ficam até o purge.
+	if [ "$1" = "purge" ]; then
+		rm -rf /var/lib/buscalogo-dns
+	fi
+fi
+#DEBHELPER#

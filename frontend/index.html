@@ -36,6 +36,16 @@
   </div>
 </div>
 
+<!-- Tela única do BuscaLogo DNS (usuário final). Escondida no Agent completo. -->
+<section id="dns-home" style="display:none" aria-live="polite">
+  <div class="dns-home-dot" id="dns-home-dot" data-state="wait"></div>
+  <h2 id="dns-home-title">Verificando…</h2>
+  <p id="dns-home-text">Só um instante.</p>
+  <a id="dns-home-open" class="btn green dns-home-btn" href="https://buscalogo.bl/" target="_blank" rel="noopener">Abrir o BuscaLogo</a>
+  <button id="dns-home-fix" class="btn dns-home-btn">Não está funcionando? Consertar</button>
+  <button id="dns-home-details" class="dns-home-link" aria-expanded="false">Detalhes técnicos</button>
+</section>
+
 <nav class="tabs" id="app-tabs">
   <button class="tab active" data-tab="dashboard">Visão Geral</button>
   <button class="tab" data-tab="network">Rede</button>

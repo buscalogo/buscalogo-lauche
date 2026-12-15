@@ -87,6 +87,49 @@ make desktop-build    # bundle de produção
 
 Veja [desktop/buscalogo-desktop/README.md](desktop/buscalogo-desktop/README.md).
 
+### BuscaLogo DNS (só usar a rede)
+
+Para quem quer apenas **acessar** sites e serviços `.bl` / `.lo`, sem contribuir com o projeto.
+
+**Usuário final — pacote `.deb`:**
+
+```bash
+make deb-dns                                   # → dist/buscalogo-dns_<versão>_amd64.deb
+sudo apt install ./buscalogo-dns_*_amd64.deb   # já termina com .bl/.lo resolvendo
+```
+
+O instalador faz, como root e de uma vez, tudo o que exige privilégio: serviço systemd `buscalogo-dns` (malha + DNS, sobe no boot), DNS do sistema apontado para o resolver local (só `.bl`/`.lo`; o resto da internet não muda) e CA raiz no trust store. No fim ele confere se `buscalogo.bl` resolve. O app na bandeja abre no login e instala a CA nos navegadores do usuário, sem pedir senha. Remover o pacote desfaz o DNS e a CA.
+
+**Usuário final — Windows 10/11 (64 bits):**
+
+```bash
+make dns-windows   # → dist/BuscaLogoDNS-<versão>-setup.exe (gerado no Linux)
+```
+
+Requer `makensis` (pacote `nsis`), `x86_64-w64-mingw32-windres` e ImageMagick. O instalador (~13 MB) pede administrador uma vez e faz tudo: serviço `BuscaLogoDNS` (início automático, reinicia se cair), regras de DNS do Windows (NRPT) só para `.bl`/`.lo`, CA raiz no repositório da máquina (válida só para HTTPS) e ícone na bandeja. No fim confere se `buscalogo.bl` resolve. `setup.exe /S` instala em silêncio; desinstalar desfaz tudo.
+
+É a versão mais leve: um único `.exe` é o serviço e a bandeja, o DNS roda dentro dele (tag de build `dnslite`, sem CoreDNS) e o painel abre em uma janela do Edge só quando pedido. Não instala junto com o Agent completo. Dados em `C:\ProgramData\BuscaLogo DNS`; log em `data\logs\buscalogo-dns.log`.
+
+**Uso portátil (desenvolvimento), sem instalar:**
+
+```bash
+make build-dns
+./buscalogo-dns            # painel em http://127.0.0.1:9970
+./buscalogo-dns -no-trust  # não instala a rootCA no sistema nem nos navegadores
+./buscalogo-dns -no-setup  # não pede privilégio (TUN do Yggdrasil e DNS do sistema ficam manuais)
+```
+
+Na primeira execução ele pede privilégio (sudo/pkexec) para três coisas: dar permissão de TUN ao Yggdrasil, apontar o DNS do sistema para o resolver local e instalar a rootCA no trust store.
+
+| Tem | Não tem |
+|-----|---------|
+| Mesh Yggdrasil | Conta / login |
+| Ledger de domínios (somente leitura) | Scraper e CouchDB |
+| CoreDNS resolvendo `.bl` / `.lo` | Busca P2P |
+| rootCA instalada (HTTPS dos sites) | Hospedagem de sites e registro de domínios |
+
+Usa o mesmo `config.yaml` do Agent; o perfil é aplicado em memória e as rotas de contribuição da API respondem 404. Não rode junto com o Agent completo na mesma máquina (mesmas portas e binários).
+
 ## Primeiro uso
 
 1. Inicie o Agent (ou o app desktop).

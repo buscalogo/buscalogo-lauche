@@ -1,0 +1,47 @@
+#!/bin/bash
+set -e
+DIR=/opt/buscalogo-dns
+HOME_DATA=/var/lib/buscalogo-dns
+BIN="$DIR/buscalogo-dnsd"
+
+if [ "$1" = "configure" ]; then
+	mkdir -p "$HOME_DATA/data"
+	chmod 0755 "$BIN" "$DIR/buscalogo-dns" "$DIR/launch.sh"
+
+	# Tudo que exige root acontece aqui, uma vez: privilégio de rede do Yggdrasil, DNS do
+	# sistema apontado para o resolver local e CA raiz no trust store. O usuário final não
+	# vê pedido de senha depois.
+	if ! BUSCALOGO_HOME="$HOME_DATA" "$BIN" -system-setup; then
+		echo "BuscaLogo DNS: AVISO — a preparação do sistema não terminou; veja as mensagens acima." >&2
+	fi
+
+	if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+		systemctl daemon-reload || true
+		systemctl enable buscalogo-dns.service >/dev/null 2>&1 || true
+		systemctl restart buscalogo-dns.service || true
+
+		# Confere de verdade: espera a malha subir e um domínio da rede resolver.
+		echo -n "BuscaLogo DNS: conectando à rede"
+		ok=0
+		for _ in $(seq 1 45); do
+			if getent ahosts buscalogo.bl >/dev/null 2>&1; then
+				ok=1
+				break
+			fi
+			echo -n "."
+			sleep 2
+		done
+		echo
+		if [ "$ok" = 1 ]; then
+			echo "BuscaLogo DNS: pronto — abra https://buscalogo.bl no navegador."
+		else
+			echo "BuscaLogo DNS: instalado, mas buscalogo.bl ainda não resolve." >&2
+			echo "  Verifique a internet e rode: systemctl status buscalogo-dns" >&2
+		fi
+	else
+		echo "BuscaLogo DNS: sem systemd — inicie manualmente: BUSCALOGO_HOME=$HOME_DATA $BIN --no-tray"
+	fi
+	echo "  O ícone aparece na bandeja no próximo login (ou abra 'BuscaLogo DNS' no menu)."
+	echo "  Navegadores já abertos precisam ser reiniciados para confiar no certificado."
+fi
+#DEBHELPER#

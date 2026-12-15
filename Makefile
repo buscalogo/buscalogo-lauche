@@ -30,7 +30,7 @@ ASSETS_DIR := assets/linux
 # Arquitetura dos binários embutidos (ygg/coredns): amd64 | arm64
 ASSET_ARCH ?= amd64
 
-.PHONY: all build build-windows build-agent-registry assets assets-couchdb run test vet fmt clean tidy dist deb deb-registry deb-agent-server release desktop desktop-icons desktop-neutralino desktop-run desktop-build desktop-build-windows msi-stage msi
+.PHONY: all build build-dns desktop-dns-build deb-dns dns-windows build-windows build-agent-registry assets assets-couchdb run test vet fmt clean tidy dist deb deb-registry deb-agent-server release desktop desktop-icons desktop-neutralino desktop-run desktop-build desktop-build-windows msi-stage msi
 
 
 all: build
@@ -38,6 +38,24 @@ all: build
 build:
 	@if [ -n "$(REGISTRY_YGG_IP)" ]; then echo ">> registry seed: $(REGISTRY_YGG_IP)"; else echo ">> registry seed: (nenhum — use ../registry/ygg.ip)"; fi
 	$(GO) build -ldflags "$(LDFLAGS)" -o $(APP) ./cmd/agent
+
+# Cliente base "só usar a rede": mesh Ygg + DNS .bl/.lo + rootCA (sem conta/scraper/sites).
+# -tags registry: não embute o CouchDB.
+build-dns:
+	$(GO) build -trimpath -tags registry -ldflags "$(LDFLAGS)" -o buscalogo-dns ./cmd/dns
+	@echo ">> buscalogo-dns pronto (rode: ./buscalogo-dns)"
+
+# App desktop do BuscaLogo DNS: mesmo shell Neutralino do Agent + daemon buscalogo-dnsd.
+desktop-dns-build: build-dns desktop-icons desktop-neutralino
+	@VERSION=$(VERSION) ./scripts/build-dns-desktop.sh
+
+# .deb do BuscaLogo DNS para usuário final: serviço systemd + app na bandeja.
+deb-dns: desktop-dns-build
+	@VERSION=$(VERSION) ./scripts/package-dns-deb.sh
+
+# Instalador Windows do BuscaLogo DNS (cliente leve: resolver interno, sem CoreDNS/Neutralino).
+dns-windows:
+	@VERSION="$(VERSION)" YGG_VERSION="$(YGG_VERSION)" LDFLAGS="$(LDFLAGS)" ./scripts/package-dns-windows.sh
 
 # Cross-compile Windows amd64 (não embute CouchDB). Baixa assets/windows se faltarem.
 build-windows:

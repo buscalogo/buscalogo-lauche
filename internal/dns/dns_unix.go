@@ -138,6 +138,35 @@ func (m *Manager) EnableSystem() error {
 	return nil
 }
 
+// SetupSystem prepara o Modo B a partir de um instalador rodando como root: concede a
+// capability ao CoreDNS, grava dns.mode=system e aponta o resolvedor do SO para 127.0.0.1.
+// Não inicia o CoreDNS — quem sobe é o serviço, logo depois.
+func (m *Manager) SetupSystem() error {
+	info := Detect(m.cfg)
+	var logbuf bytes.Buffer
+	w := ioMulti(&logbuf, m.buf)
+	if binary, err := m.coredns.BinaryPath(); err != nil {
+		return err
+	} else if !system.HasCapContains(binary, "cap_net_bind_service") {
+		if err := system.SetCapNetBindService(w, binary); err != nil {
+			// O serviço systemd dá a capability por AmbientCapabilities; segue sem o setcap.
+			m.buf.Warnf("dns", "setcap no coredns: %v", err)
+		}
+	}
+	m.cfg.DNS.Mode = "system"
+	m.cfg.DNS.Port = 53
+	if err := m.cfg.Save(); err != nil {
+		return err
+	}
+	return m.integrateResolver(w, info)
+}
+
+// TeardownSystem desfaz a integração com o resolvedor do SO (desinstalação).
+func (m *Manager) TeardownSystem() error {
+	var logbuf bytes.Buffer
+	return m.revertResolver(ioMulti(&logbuf, m.buf))
+}
+
 // DisableSystem reverte para o Modo A.
 func (m *Manager) DisableSystem() error {
 	var logbuf bytes.Buffer
@@ -184,8 +213,10 @@ func (m *Manager) integrateResolver(w interface{ Write([]byte) (int, error) }, i
 		if err := m.writeResolvedDropin(domains, w); err != nil {
 			return fmt.Errorf("drop-in systemd-resolved: %w", err)
 		}
-		if _, err := system.RunPrivileged(w, "resolvectl", "reload"); err != nil {
-			m.buf.Warnf("dns", "reload systemd-resolved: %v", err)
+		// "resolvectl reload" não existe em todas as versões do systemd; reiniciar o
+		// serviço é o jeito portátil de aplicar o drop-in. Sem isso nada muda: é erro.
+		if _, err := system.RunPrivileged(w, "systemctl", "restart", "systemd-resolved"); err != nil {
+			return fmt.Errorf("reiniciar systemd-resolved: %w", err)
 		}
 		m.buf.Infof("dns", "systemd-resolved configurado via drop-in (resolv.conf preservado)")
 		return nil
@@ -200,25 +231,13 @@ func (m *Manager) writeResolvedDropin(domains []string, w interface{ Write([]byt
 	confDir := "/etc/systemd/resolved.conf.d"
 	confPath := filepath.Join(confDir, "99-buscalogo.conf")
 
-	// Tenta detectar DNS atuais; se falhar (já estamos com 127.0.0.1), usa o backup.
-	existing := m.currentResolvedDNS()
-	if len(existing) == 0 || (len(existing) == 1 && existing[0] == "127.0.0.1") {
-		existing = m.loadOriginalDNS()
-	}
-	// Salva os DNS originais na primeira vez que detectamos algo útil.
-	if len(existing) > 0 {
-		m.saveOriginalDNS(existing)
-	}
-	dnsLine := "DNS=127.0.0.1"
-	for _, s := range existing {
-		if s != "127.0.0.1" {
-			dnsLine += " " + s
-		}
-	}
-
-	content := "# BuscaLogo Agent — Modo B (CoreDNS em 127.0.0.1:53)\n" +
+	// Só os TLDs da rede (domínios de roteamento ~bl ~lo) vão para o CoreDNS local.
+	// O resto continua nos DNS de cada interface (DHCP/Wi-Fi), intocados: se o BuscaLogo
+	// parar, a internet normal segue funcionando. Não listar outros servidores aqui —
+	// se o resolved trocasse para um deles, .bl/.lo deixariam de resolver.
+	content := "# BuscaLogo — domínios .bl/.lo resolvidos pelo CoreDNS local (127.0.0.1:53)\n" +
 		"[Resolve]\n" +
-		dnsLine + "\n" +
+		"DNS=127.0.0.1\n" +
 		"Domains=" + strings.Join(domains, " ") + "\n"
 
 	tmp, err := os.CreateTemp("", "bl-resolved-*.conf")
@@ -238,7 +257,12 @@ func (m *Manager) writeResolvedDropin(domains []string, w interface{ Write([]byt
 	if _, err := system.RunPrivileged(w, "cp", tmp.Name(), confPath); err != nil {
 		return err
 	}
-	m.buf.Infof("dns", "drop-in systemd-resolved: 127.0.0.1 + %d fallbacks preservados", len(existing))
+	// O arquivo temporário nasce 0600; o systemd-resolved roda como usuário próprio e
+	// ignora em silêncio um drop-in que não consegue ler.
+	if _, err := system.RunPrivileged(w, "chmod", "644", confPath); err != nil {
+		return err
+	}
+	m.buf.Infof("dns", "drop-in systemd-resolved: %s → 127.0.0.1", strings.Join(domains, " "))
 	return nil
 }
 
@@ -248,8 +272,9 @@ func (m *Manager) currentResolvedDNS() []string {
 	if err != nil {
 		return nil
 	}
-	// Saída típica: "Global: 1.1.1.1 8.8.8.8\n..."
-	line := strings.TrimSpace(string(out))
+	// Saída típica: "Global: 1.1.1.1 8.8.8.8\nLink 2 (eth0): 192.168.1.1\n..."
+	// Só a primeira linha interessa; as demais são de cada interface.
+	line, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
 	_, after, ok := strings.Cut(line, ":")
 	if !ok {
 		return nil
@@ -353,10 +378,10 @@ func (m *Manager) revertResolver(w interface{ Write([]byte) (int, error) }) erro
 		if _, err := system.RunPrivileged(w, "resolvectl", "revert", "lo"); err != nil {
 			m.buf.Warnf("dns", "resolvectl revert: %v", err)
 		}
-		if _, err := system.RunPrivileged(w, "resolvectl", "reload"); err != nil {
-			m.buf.Warnf("dns", "resolvectl reload: %v", err)
+		if _, err := system.RunPrivileged(w, "systemctl", "restart", "systemd-resolved"); err != nil {
+			m.buf.Warnf("dns", "reiniciar systemd-resolved: %v", err)
 		}
-		m.buf.Infof("dns", "systemd-resolved restaurado via revert/reload")
+		m.buf.Infof("dns", "systemd-resolved restaurado (drop-in removido)")
 		return nil
 	}
 
@@ -433,4 +458,3 @@ func extractNameservers(content string) []string {
 	}
 	return servers
 }
-
