@@ -32,7 +32,7 @@ func call(p *ledger.Policy, path string, body []byte, out any) error {
 			last = err
 			continue
 		}
-		b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		b, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20)) // a lista de emissões cresce com a rede
 		resp.Body.Close()
 		if err != nil {
 			last = err

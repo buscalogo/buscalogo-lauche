@@ -465,6 +465,10 @@ func (s *Service) candidateIPs() []string {
 	var regOnline, regOffline []string
 	if role == RoleRegistry {
 		regOnline, regOffline = knownRegistryIPsByStatus(self, h, true, 4, cycle)
+	} else {
+		// Quem só usa a rede também fala com todos os registries da lista oficial: depender de um
+		// só deixaria todos sem novidades se ele parasse ou ficasse desatualizado.
+		regOnline, regOffline = knownRegistryIPsByStatus(self, h, true, 8, cycle)
 	}
 	s.mu.Lock()
 	if s.priorityIPs == nil {
