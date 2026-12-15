@@ -50,6 +50,7 @@ func (c *Client) FetchRoot() ([]byte, error) {
 type IssuerProbe struct {
 	BaseURL     string
 	CanIssue    bool
+	Wildcard    bool
 	Fingerprint string
 	Err         error
 	Latency     time.Duration
@@ -83,8 +84,9 @@ func (c *Client) ProbeStatus() (*IssuerProbe, error) {
 		return out, out.Err
 	}
 	var st struct {
-		CanIssue         bool   `json:"can_issue"`
-		Ready            bool   `json:"ready"`
+		CanIssue          bool   `json:"can_issue"`
+		Ready             bool   `json:"ready"`
+		Wildcard          bool   `json:"wildcard"`
 		FingerprintSHA256 string `json:"fingerprint_sha256"`
 	}
 	if err := json.Unmarshal(body, &st); err != nil {
@@ -92,6 +94,7 @@ func (c *Client) ProbeStatus() (*IssuerProbe, error) {
 		return out, err
 	}
 	out.CanIssue = st.CanIssue || st.Ready
+	out.Wildcard = st.Wildcard
 	out.Fingerprint = strings.ToLower(strings.TrimSpace(st.FingerprintSHA256))
 	return out, nil
 }

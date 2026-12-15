@@ -11,8 +11,8 @@ import (
 	"fmt"
 	"math/big"
 	"os"
-	"strings"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -234,6 +234,7 @@ func (a *Authority) Status() map[string]any {
 		"ready":              a.CanIssue(),
 		"can_issue":          a.CanIssue(),
 		"root_available":     true,
+		"wildcard":           true, // o certificado sai também para *.dominio
 		"subject":            a.Cert.Subject.String(),
 		"not_before":         a.Cert.NotBefore.UTC().Format(time.RFC3339),
 		"not_after":          a.Cert.NotAfter.UTC().Format(time.RFC3339),

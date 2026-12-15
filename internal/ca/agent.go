@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -319,6 +320,8 @@ func (h *AgentHelper) discoverIssuers(bases []string, wantFP string) ([]IssuerPr
 		}
 		issuers = append(issuers, *p)
 	}
+	// Um emissor antigo não cobre os subdomínios: ele só serve se não houver outro.
+	sort.SliceStable(issuers, func(i, j int) bool { return issuers[i].Wildcard && !issuers[j].Wildcard })
 	if h.Buf != nil {
 		h.Buf.Infof("ca", "emissores aptos: %d de %d candidatos", len(issuers), len(bases))
 	}

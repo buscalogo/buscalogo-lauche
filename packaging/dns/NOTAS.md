@@ -12,6 +12,12 @@ Cliente leve para quem só quer **abrir os sites `.bl` e `.lo`** da rede BuscaLo
 sudo apt install ./buscalogo-dns_@VER@_amd64.deb
 ```
 
+## Ter o seu próprio domínio
+
+Abra **Meus domínios** e clique em **Abrir o registro.bl**. O site usa este computador como a sua conta: não há e-mail nem senha. Depois de registrar, guarde o **código de recuperação**, porque ele é a única forma de recuperar os domínios se o computador quebrar.
+
+Para publicar sites a partir do seu computador, é preciso o BuscaLogo Agent completo.
+
 ## O que muda no computador
 
 - O DNS do BuscaLogo é usado só para `.bl` e `.lo`; o resto da internet continua igual.
