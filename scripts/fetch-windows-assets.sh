@@ -16,6 +16,16 @@ trap cleanup EXIT
 
 mkdir -p "$OUT"
 
+# Abre NOME.zip dentro da pasta. O Windows do GitHub Actions não traz mais o unzip,
+# mas o tar do próprio Windows também abre zip.
+extrair() {
+  if command -v unzip >/dev/null 2>&1; then
+    (cd "$1" && unzip -o -q "$2")
+  else
+    (cd "$1" && "$(cygpath "${SYSTEMROOT:-C:\\Windows}")/System32/tar.exe" -xf "$2")
+  fi
+}
+
 echo ">> assets/windows — yggdrasil v${YGG_VERSION} + coredns v${DNS_VERSION} + wintun v${WINTUN_VERSION}"
 
 # --- CoreDNS (zip oficial no GitHub) ---
@@ -25,7 +35,7 @@ if [[ ! -s "${OUT}/coredns.exe" ]]; then
   CLEANUPS+=("$TMP")
   curl -fsSL -o "${TMP}/coredns.zip" \
     "https://github.com/coredns/coredns/releases/download/v${DNS_VERSION}/coredns_${DNS_VERSION}_windows_amd64.zip"
-  unzip -o -q "${TMP}/coredns.zip" -d "$TMP"
+  extrair "$TMP" coredns.zip
   found="$(find "$TMP" -name 'coredns.exe' -print -quit || true)"
   if [[ -z "$found" || ! -s "$found" ]]; then
     echo ">> ERRO: coredns.exe não encontrado no zip" >&2
@@ -101,7 +111,7 @@ if [[ ! -s "${OUT}/wintun.dll" ]]; then
       exit 1
     fi
   fi
-  unzip -o -q "${TMPW}/wintun.zip" -d "$TMPW"
+  extrair "$TMPW" wintun.zip
   found="$(find "$TMPW" -path '*/amd64/wintun.dll' -print -quit || true)"
   if [[ -z "$found" || ! -s "$found" ]]; then
     echo ">> ERRO: wintun.dll amd64 não encontrado no zip" >&2
