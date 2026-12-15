@@ -128,7 +128,7 @@ async function register(b) {
     $("seek").reset();
     await load(false);
     // O próximo passo já fica aberto: dizer o que abre no domínio novo.
-    go(name, { ok: true, texto: `Pronto, ${name} é seu. Agora escolha o que abre nele.` }, canPublish() ? name : null);
+    go(name, { ok: true, texto: `Pronto, ${name} é seu.${canPublish() ? " Agora escolha o que abre nele." : " Ele aponta para este computador."}` }, canPublish() ? name : null);
   } catch (e) {
     b.disabled = false;
     $("answer").querySelector("p").replaceWith(h("p", { class: "taken", textContent: e.text }));
