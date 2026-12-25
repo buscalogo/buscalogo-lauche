@@ -1,7 +1,6 @@
 package sites
 
 import (
-	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -9,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -64,10 +64,6 @@ func (m *Manager) LeafCertInfo() map[string]any {
 
 func (m *Manager) leafFileSignedByRoot(rootPEM []byte) bool {
 	// Vale qualquer raiz confiável: as embutidas e a do cache.
-	rootPEM = bytes.Join(ca.MergeRoots(rootPEM), nil)
-	if len(rootPEM) == 0 {
-		return false
-	}
 	certFile, _, err := m.certPaths()
 	if err != nil {
 		return false
@@ -81,18 +77,11 @@ func (m *Manager) leafFileSignedByRoot(rootPEM []byte) bool {
 		return false
 	}
 	cert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
+	if err != nil || len(cert.DNSNames) == 0 {
 		return false
 	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(rootPEM) {
-		return false
-	}
-	opts := x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
-	if len(cert.DNSNames) > 0 {
-		opts.DNSName = cert.DNSNames[0]
-	}
-	_, err = cert.Verify(opts)
+	// O arquivo servido é a cadeia: os demais certificados dele servem de intermediários.
+	_, err = ca.VerifyChain(raw, ca.MergeRoots(rootPEM), cert.DNSNames[:1], time.Now())
 	return err == nil
 }
 
@@ -184,7 +173,11 @@ func (m *Manager) ensureTLSMaterial() (certFile, keyFile string, err error) {
 				return "", "", err
 			}
 			domains := m.tlsDomains()
-			if err := issuer.EnsureLeaf(domains, dir); err != nil {
+			err = issuer.EnsureLeaf(domains, dir)
+			if errors.Is(err, ca.ErrCertificadoAtualValido) {
+				// A Administração não atendeu: o autoassinado sobrescreveria um certificado bom.
+				m.buf.Warnf("sites", "CA issue falhou (%v) — mantendo o certificado atual", err)
+			} else if err != nil {
 				m.buf.Warnf("sites", "CA issue falhou (%v) — fallback self_signed", err)
 				if err := m.writeSelfSigned(filepath.Join(dir, defaultCertName), filepath.Join(dir, defaultKeyName)); err != nil {
 					return "", "", err
