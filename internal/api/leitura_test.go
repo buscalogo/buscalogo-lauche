@@ -10,10 +10,13 @@ import (
 	"buscalogo-agent/internal/coredns"
 	"buscalogo-agent/internal/couchdb"
 	"buscalogo-agent/internal/dns"
+	"buscalogo-agent/internal/dono"
+	"buscalogo-agent/internal/ledger"
 	"buscalogo-agent/internal/logx"
 	"buscalogo-agent/internal/p2p"
 	"buscalogo-agent/internal/scraper"
 	"buscalogo-agent/internal/sites"
+	"buscalogo-agent/internal/store"
 	"buscalogo-agent/internal/yggdrasil"
 )
 
@@ -50,6 +53,7 @@ func pede(s *Server, metodo, caminho, origem string) *httptest.ResponseRecorder 
 
 func TestLeituraNaoEntregaSenhas(t *testing.T) {
 	s := agenteParado(t)
+	carregaSite(t, s)
 	for _, p := range []string{"/api/status", "/api/config", "/api/couchdb/info", "/api/p2p/status", "/api/sites", "/api/scraper/config", "/api/scraper/info", "/api/dns/status", "/api/yggdrasil/info"} {
 		w := pede(s, "GET", p, "")
 		if w.Code != 200 || w.Body.Len() == 0 {
@@ -58,6 +62,42 @@ func TestLeituraNaoEntregaSenhas(t *testing.T) {
 		if i := strings.Index(w.Body.String(), "segredo-"); i >= 0 {
 			t.Errorf("%s entrega %q", p, w.Body.String()[i:i+13])
 		}
+	}
+}
+
+// carregaSite põe no ar, sem abrir porta, o site da config: é a lista que as rotas mostram.
+func carregaSite(t *testing.T, s *Server) {
+	t.Helper()
+	if err := s.sites.LoadSites(); err != nil {
+		t.Fatal(err)
+	}
+	if l := s.sites.ListSites(); len(l) != 1 || !strings.Contains(l[0].Upstream, "segredo-site") {
+		t.Fatalf("o teste precisa de um site com senha: %d", len(l))
+	}
+}
+
+// O site de registro mostra o destino de cada site, sem a senha.
+func TestEstadoDoSiteNaoEntregaSenhas(t *testing.T) {
+	s := agenteParado(t)
+	carregaSite(t, s)
+	st, err := store.Open("badger", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	s.ledger = ledger.NewEngine(st, nil)
+	keys := dono.New(t.TempDir())
+	s.SetOwnerKeys(keys)
+	priv, _ := keys.Key()
+	if _, err := s.ledger.SignAndApply(priv, ledger.TypeRegister, "x.bl", ledger.Records{AAAA: []string{"200::1"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	const reg = "https://registro.bl"
+	_ = setSiteGrant(reg, true)
+	_ = setSiteGrant(reg+publishGrant, true)
+	w := pede(s, "GET", "/api/site/estado", reg)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "127.0.0.1:3000") || strings.Contains(w.Body.String(), "segredo-") {
+		t.Errorf("%d, com senha: %v", w.Code, strings.Contains(w.Body.String(), "segredo-"))
 	}
 }
 

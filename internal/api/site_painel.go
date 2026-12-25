@@ -142,7 +142,7 @@ func (s *Server) siteProxies(pub ed25519.PublicKey) []map[string]any {
 		m := map[string]any{"nome": host, "ligado": st.Enabled, "tipo": st.Type, "editavel": editable[host],
 			"certificado": slices.ContainsFunc(cert, func(c string) bool { return certCovers(c, host) })}
 		if st.Type == "proxy" {
-			m["destino"] = st.Upstream // a pasta de um site estático fica só no aplicativo
+			m["destino"] = config.MascaraURL(st.Upstream) // a pasta de um site estático fica só no aplicativo
 		}
 		out = append(out, m)
 	}
