@@ -2,9 +2,13 @@ package api
 
 import (
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"buscalogo-agent/internal/account"
 	"buscalogo-agent/internal/config"
+	"buscalogo-agent/internal/couchdb"
+	"buscalogo-agent/internal/logx"
 )
 
 func TestChavesSoNoPainelLocal(t *testing.T) {
@@ -66,5 +70,63 @@ func TestSiteNaoMudaOAgent(t *testing.T) {
 		if c := post("/api/sites", o); c == 403 {
 			t.Errorf("%s foi recusado", o)
 		}
+	}
+}
+
+// O painel aberto por outro computador manda o próprio endereço na origem. Com a sessão de quem
+// entrou, ou a senha da API, ele vale como o painel local; sem elas, não.
+func TestPainelAbertoPelaRede(t *testing.T) {
+	const corpo = `{"username":"akira","password":"secret12"}`
+	t.Setenv("BUSCALOGO_HOME", t.TempDir())
+	cfg := config.Default()
+	cfg.API.Listen = "0.0.0.0:9970"
+	cfg.API.Token = "senha-de-teste"
+	cfg.CouchDB.Port = 1 // nada escuta aqui
+	buf := logx.NewBuffer(16)
+	s := New(cfg, buf, nil, nil, couchdb.New(cfg, buf), nil, account.New(nil, nil), nil, nil, nil, nil, nil, nil)
+	pede := func(metodo, caminho, corpo, host, origem string, cab ...string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(metodo, caminho, strings.NewReader(corpo))
+		r.Host, r.RemoteAddr = host, "192.168.0.9:1"
+		if origem != "" {
+			r.Header.Set("Origin", origem)
+		}
+		for i := 0; i < len(cab); i += 2 {
+			r.Header.Set(cab[i], cab[i+1])
+		}
+		w := httptest.NewRecorder()
+		s.srv.Handler.ServeHTTP(w, r)
+		return w
+	}
+	const host, rede = "192.168.0.5:9970", "http://192.168.0.5:9970"
+	if w := pede("POST", "/api/account/register", corpo, host, rede); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	w := pede("POST", "/api/account/login", corpo, host, rede)
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	cookie := strings.Split(w.Header().Get("Set-Cookie"), ";")[0]
+
+	for _, caso := range []struct {
+		nome, metodo, caminho, host, origem string
+		cab                                 []string
+		passa                               bool
+	}{
+		{"sessão", "GET", "/api/config", host, rede, []string{"Cookie", cookie}, true},
+		{"senha da API", "GET", "/api/config", host, rede, []string{"Authorization", "Bearer senha-de-teste"}, true},
+		{"sem nada", "GET", "/api/config", host, rede, nil, false},
+		{"sessão falsa", "GET", "/api/config", host, rede, []string{"Cookie", strings.Split(cookie, "=")[0] + "=x"}, false},
+		{"outro site com a sessão", "GET", "/api/config", host, "https://mau.bl", []string{"Cookie", cookie}, false},
+		{"outra porta com a sessão", "GET", "/api/config", host, "http://192.168.0.5:8080", []string{"Cookie", cookie}, false},
+		{"navegador diz que é de fora", "GET", "/api/config", host, rede, []string{"Cookie", cookie, "Sec-Fetch-Site", "cross-site"}, false},
+		{"trocar a senha do CouchDB", "POST", "/api/couchdb/regenerate-password", host, rede, []string{"Cookie", cookie}, true},
+		{"trocar a senha do CouchDB, de outro site", "POST", "/api/couchdb/regenerate-password", host, "https://mau.bl", []string{"Cookie", cookie}, false},
+	} {
+		if w := pede(caso.metodo, caso.caminho, "{}", caso.host, caso.origem, caso.cab...); (w.Code != 403 && w.Code != 401) != caso.passa {
+			t.Errorf("%s: %d", caso.nome, w.Code)
+		}
+	}
+	if w := pede("POST", "/api/account/register", `{"username":"outra","password":"secret12","substituir_conta":true}`, host, rede, "Cookie", cookie); w.Code != 200 {
+		t.Errorf("substituir a conta: %d %s", w.Code, w.Body)
 	}
 }

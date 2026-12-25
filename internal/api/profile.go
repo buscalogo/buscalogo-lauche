@@ -132,14 +132,24 @@ func secretPath(path string) bool {
 }
 
 // fromPanel diz se o pedido vem do painel deste computador, ou de quem tem a senha da API ou
-// sessão própria.
+// sessão própria. O painel aberto pela rede (http://192.168.0.5:9970) manda esse endereço como
+// origem: ele só vale se for o mesmo a que o pedido chegou, e com a senha ou a sessão.
 func (s *Server) fromPanel(r *http.Request) bool {
-	if foreignOrigin(r) || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 		return false
 	}
+	foreign := foreignOrigin(r)
+	if foreign && !strings.EqualFold(originHost(r), r.Host) {
+		return false
+	}
+	return !foreign && fromThisMachine(r) || s.tokenOK(r) || s.accountFromRequest(r) != nil
+}
+
+// fromThisMachine diz se o pedido saiu deste computador, sem passar por outro servidor.
+func fromThisMachine(r *http.Request) bool {
 	host, _, _ := net.SplitHostPort(r.RemoteAddr)
 	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback() && r.Header.Get("X-Forwarded-For") == "" || s.tokenOK(r) || s.accountFromRequest(r) != nil
+	return ip != nil && ip.IsLoopback() && r.Header.Get("X-Forwarded-For") == ""
 }
 
 // secretGate protege essas rotas, inclusive na leitura: só o painel deste computador, ou quem
