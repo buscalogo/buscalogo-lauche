@@ -26,8 +26,8 @@ fontes=$(
 )
 
 if [ -z "$fontes" ]; then
-	echo "aviso: nenhuma raiz em $origem — pacote sem CA embutida" >&2
-	exit 0
+	echo "ERRO: nenhuma raiz em $origem — o pacote sairia sem CA embutida" >&2
+	exit 1
 fi
 
 for nome in $fontes; do
@@ -38,6 +38,8 @@ for nome in $fontes; do
 done
 
 mkdir -p "$destino"
+# Absoluto, porque o awk abaixo roda dentro da origem (o Makefile passa caminhos relativos).
+destino=$(CDPATH= cd -- "$destino" && pwd)
 rm -f "$destino"/rootCA.pem "$destino"/rootCA-*.pem
 # Separa os blocos de certificado e descarta os repetidos.
 (cd "$origem" && awk -v destino="$destino" '
@@ -54,6 +56,11 @@ rm -f "$destino"/rootCA.pem "$destino"/rootCA-*.pem
 		close(saida)
 	}
 ' $fontes)
+
+if [ ! -s "$destino/rootCA.pem" ]; then
+	echo "ERRO: nenhum certificado nas raízes de $origem" >&2
+	exit 1
+fi
 
 for f in "$destino"/rootCA.pem "$destino"/rootCA-*.pem; do
 	if [ -f "$f" ]; then chmod 644 "$f"; fi

@@ -1,19 +1,6 @@
 #!/bin/bash
 set -e
 if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
-	# Tira do sistema todas as raízes BuscaLogo que o pacote ou o programa instalaram.
-	for ancoras in /usr/local/share/ca-certificates /etc/pki/ca-trust/source/anchors; do
-		for f in "$ancoras"/buscalogo-root-ca*; do
-			[ -e "$f" ] || continue
-			rm -f "$ancoras"/buscalogo-root-ca*
-			if [ "$ancoras" = /usr/local/share/ca-certificates ]; then
-				update-ca-certificates >/dev/null 2>&1 || true
-			else
-				update-ca-trust extract >/dev/null 2>&1 || true
-			fi
-			break
-		done
-	done
     rm -rf /opt/buscalogo
 fi
 #DEBHELPER#
