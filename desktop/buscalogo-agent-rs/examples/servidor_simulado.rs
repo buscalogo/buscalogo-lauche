@@ -1,7 +1,8 @@
 //! Agent simulado para abrir a janela sem um Agent de verdade.
 //!
 //! `cargo run --example servidor_simulado -- 19970 [cenario]`
-//! Cenários: normal, vazio, muitos, sem-conta, leve, desconectado, sem-dns, lento, atualizacao.
+//! Cenários: normal, vazio, muitos, sem-conta, conta-fechada, leve,
+//! desconectado, sem-dns, lento, atualizacao.
 
 #[path = "../tests/apoio/servidor.rs"]
 mod servidor;
@@ -50,7 +51,8 @@ fn main() {
                     e.dominios.push(dominio(&format!("um-nome-bem-comprido-para-testar-a-tela-{i}.bl"), &[]));
                 }
             }
-            "sem-conta" => e.conta = false,
+            "sem-conta" => (e.conta, e.cadastro) = (false, None),
+            "conta-fechada" => e.conta = false,
             "leve" => e.cliente_leve = true,
             "desconectado" => e.conectado = false,
             "sem-dns" => e.dns = false,

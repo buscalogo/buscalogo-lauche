@@ -68,6 +68,11 @@ impl DomainsView {
         self.portfolio.as_ref().is_some_and(|p| p.signed_in != signed_in)
     }
 
+    /// A conta mudou: o que está na tela era da outra.
+    pub fn forget(&mut self) {
+        *self = Self::default();
+    }
+
     pub fn received(&mut self, result: Result<Box<Portfolio>, ApiError>, service: &Service) {
         self.loading = false;
         let portfolio = match result {
@@ -278,15 +283,15 @@ impl DomainsView {
 
     // ------------------------------------------------------------- desenho
 
-    /// `true` se a pessoa pediu o painel completo.
-    pub fn show(&mut self, ui: &mut Ui, service: &Service) -> bool {
+    /// Para onde a pessoa pediu para ir, fora desta tela.
+    pub fn show(&mut self, ui: &mut Ui, service: &Service) -> Leave {
         let mut out = Out::default();
         // Fora da tela enquanto é desenhado, para ela poder mudar o resto.
         let portfolio = self.portfolio.take();
         let id = self.current.clone().unwrap_or_default();
         page(ui, &format!("dominios-{id}"), |ui| match &portfolio {
             None => self.first_load(ui, &mut out),
-            Some(p) if p.light_client || !p.signed_in => locked(ui, p, self.loading, &mut out),
+            Some(p) if p.light_client || !p.signed_in => locked(ui, p, &mut out),
             Some(p) => match self.current.as_ref().and_then(|c| p.domain(c)) {
                 Some(d) => self.domain(ui, p, d, &mut out),
                 None => self.list(ui, p, &mut out),
@@ -296,7 +301,7 @@ impl DomainsView {
         for action in out.actions {
             self.act(action, service);
         }
-        out.panel
+        Leave { panel: out.panel, account: out.account }
     }
 
     fn first_load(&self, ui: &mut Ui, out: &mut Out) {
@@ -340,7 +345,7 @@ impl DomainsView {
         if p.domains.len() >= FILTER_FROM {
             let filter =
                 Input::search(&mut self.filter).id_salt("filtro").placeholder("Filtrar meus domínios");
-            ui.add(filter.accessibility_label("Filtrar meus domínios").width(300.0));
+            ui.add(filter.accessibility_label("Filtrar meus domínios").clear_on_escape(true).width(300.0));
             ui.add_space(4.0);
         }
         let filter = self.filter.trim().to_lowercase();
@@ -509,10 +514,7 @@ impl DomainsView {
             hint(ui, &format!("{address}{here}"));
         }
         ui.add_space(6.0);
-        hint(
-            ui,
-            "Para transferir um domínio ou guardar a cópia de segurança da conta, use o painel completo.",
-        );
+        hint(ui, "Para transferir um domínio, use o painel completo.");
         out.panel |= ui.add(Button::ghost("Abrir o painel completo").small()).clicked();
     }
 
@@ -583,6 +585,13 @@ struct Out {
     actions: Vec<Action>,
     /// Abrir o painel completo.
     panel: bool,
+    /// Ir para Minha conta.
+    account: bool,
+}
+
+pub struct Leave {
+    pub panel: bool,
+    pub account: bool,
 }
 
 fn title(ui: &mut Ui, text: &str) {
@@ -615,29 +624,23 @@ fn tone(health: Health) -> Tone {
 }
 
 /// Sem conta aberta, ou no cliente leve.
-fn locked(ui: &mut Ui, p: &Portfolio, loading: bool, out: &mut Out) {
+fn locked(ui: &mut Ui, p: &Portfolio, out: &mut Out) {
     title(ui, "Meus domínios");
-    let (heading, text) = if p.light_client {
-        (
-            "Este computador usa o BuscaLogo DNS",
-            "Nele, os domínios são registrados e administrados pelo painel completo.",
-        )
-    } else {
-        (
-            "Entre na sua conta",
-            "Os domínios pertencem à sua conta do BuscaLogo Agent. Entre nela pelo painel completo e volte aqui.",
-        )
-    };
     ui.add_space(6.0);
-    ui.add(Label::new(heading).font(TextRole::Title3));
-    muted(ui, text);
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
+    if p.light_client {
+        ui.add(Label::new("Este computador usa o BuscaLogo DNS").font(TextRole::Title3));
+        muted(ui, "Nele, os domínios são registrados e administrados pelo painel completo.");
+        ui.add_space(6.0);
         out.panel |= ui.add(Button::primary("Abrir o painel completo")).clicked();
-        if !p.light_client && ui.add(Button::new("Já entrei").loading(loading).disabled(loading)).clicked() {
-            out.actions.push(Action::Reload);
-        }
-    });
+    } else {
+        ui.add(Label::new("Entre na sua conta").font(TextRole::Title3));
+        muted(
+            ui,
+            "Os domínios pertencem à sua conta. Entre nela, ou crie uma, para registrar e administrar.",
+        );
+        ui.add_space(6.0);
+        out.account |= ui.add(Button::primary("Ir para Minha conta")).clicked();
+    }
 }
 
 /// Portas comuns que podem ser publicadas.

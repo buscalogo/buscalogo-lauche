@@ -4,6 +4,7 @@
 //! chegou. O [`App`] vive mais que a janela: fechada para a bandeja, ela é
 //! destruída, com a memória de vídeo, e o app continua com pouca memória.
 
+mod account;
 mod domains;
 mod editor;
 mod home;
@@ -25,6 +26,7 @@ use crate::config::{Appearance, Config, Store, WindowState};
 use crate::desktop::{Desktop, TrayEvent, icon};
 use crate::identity::{APP_ID, APP_NAME};
 use crate::service::{Event, Overview, Service};
+use account::AccountView;
 use domains::DomainsView;
 use sidebar::Clicked;
 
@@ -37,6 +39,7 @@ const MASCOT: f32 = 72.0;
 pub enum Section {
     Home,
     Domains,
+    Account,
 }
 
 /// O que o app precisa para existir.
@@ -63,6 +66,9 @@ pub struct App {
     asking: bool,
     asked: Option<Instant>,
     domains: DomainsView,
+    account: AccountView,
+    /// A consulta em andamento é de antes de a conta mudar.
+    stale: bool,
     mascot: Option<TextureHandle>,
     quit: bool,
     /// A janela está fechando para a bandeja.
@@ -90,6 +96,8 @@ impl App {
             asking: false,
             asked: None,
             domains: DomainsView::default(),
+            account: AccountView::default(),
+            stale: false,
             mascot: None,
             quit: false,
             hide: false,
@@ -106,12 +114,18 @@ impl App {
             .with_title(APP_NAME)
             .with_app_id(APP_ID)
             .with_icon(egui::IconData { rgba: icon(128), width: 128, height: 128 })
-            .with_inner_size([1000.0, 720.0])
+            // Cabe em uma tela de 768 pontos de altura, com a barra de tarefas.
+            .with_inner_size([1000.0, 660.0])
             .with_min_inner_size([880.0, 520.0])
             .with_decorations(!fastframe_titlebar::enabled())
             // Para os cantos arredondados da barra própria.
-            .with_transparent(true);
+            .with_transparent(!cfg!(windows));
         Geometry { size, position, maximized }.apply(builder)
+    }
+
+    /// A janela ainda não tem lugar guardado?
+    pub fn first_time(&self) -> bool {
+        self.config.window.position.is_none()
     }
 
     // ------------------------------------------------------------- eventos
@@ -123,6 +137,17 @@ impl App {
             Event::Portfolio(result) => self.domains.received(result, &self.service),
             Event::Looked { name, result } => self.domains.looked(&name, result),
             Event::Registered { name, result } => self.domains.registered(&name, result, &self.service),
+            Event::Account { change, result } => {
+                self.account.changed(change, &result);
+                if let (Ok(account), Some(o)) = (result, &mut self.overview) {
+                    o.account = Some(account);
+                    self.domains.forget();
+                }
+                // Confere com o Agent, sem aceitar a resposta de antes.
+                self.stale = self.asking;
+                self.asked = None;
+            }
+            Event::BackupChosen(chosen) => self.account.backup_chosen(chosen),
             Event::Saved(result) => self.domains.saved(result, &self.service),
             Event::Probed(result) => self.domains.probed(result, &self.service),
             Event::Scanned(ports) => self.domains.scanned(ports),
@@ -131,6 +156,9 @@ impl App {
 
     fn answered(&mut self, result: Result<Box<Overview>, ApiError>) {
         self.asking = false;
+        if std::mem::take(&mut self.stale) {
+            return;
+        }
         match result {
             Ok(o) => {
                 let signed_in = o.account.as_ref().map(|a| a.logged_in);
@@ -184,7 +212,10 @@ impl App {
         left
     }
 
-    fn go(&mut self, section: Section) {
+    fn go(&mut self, section: Section, ctx: &egui::Context) {
+        if section != self.section {
+            self.account.forget(Some(ctx));
+        }
         self.section = section;
         if section == Section::Domains {
             self.domains.reload(&self.service);
@@ -200,8 +231,10 @@ impl App {
         let shortcut = if pressed(Key::Num1) {
             Some(Section::Home)
         } else {
-            pressed(Key::Num2).then_some(Section::Domains)
+            let domains = pressed(Key::Num2).then_some(Section::Domains);
+            domains.or_else(|| pressed(Key::Num3).then_some(Section::Account))
         };
+        let mut next = None;
         let picture = self.mascot.get_or_insert_with(|| widgets::load_mascot(ui.ctx(), MASCOT)).clone();
         let colors = tokens(ui.ctx()).colors.clone();
         let radius = title_bar::corner(ui.ctx());
@@ -228,20 +261,32 @@ impl App {
                 let tray = self.desktop.has_tray();
                 let out = home::show(ui, o, &picture, tray, &mut self.config);
                 panel |= out.open_panel;
+                next = out.open_account.then_some(Section::Account);
                 if out.save_config {
                     theme::apply(ui.ctx(), self.config.appearance);
                     self.store.save(&self.config);
                 }
             }
-            (None, Some(_)) => panel |= self.domains.show(ui, &self.service),
+            (None, Some(o)) if self.section == Section::Account => {
+                let out = self.account.show(ui, o.account.as_ref(), &self.service, &mut self.config);
+                panel |= out.open_panel;
+                if out.save_config {
+                    self.store.save(&self.config);
+                }
+            }
+            (None, Some(_)) => {
+                let leave = self.domains.show(ui, &self.service);
+                panel |= leave.panel;
+                next = leave.account.then_some(Section::Account);
+            }
         });
         match clicked {
-            Some(Clicked::Section(section)) => self.go(section),
+            Some(Clicked::Section(section)) => next = Some(section),
             Some(Clicked::Panel) => panel = true,
             None => {}
         }
-        if let Some(section) = shortcut {
-            self.go(section);
+        if let Some(section) = shortcut.or(next) {
+            self.go(section, ui.ctx());
         }
         if panel {
             widgets::open(ui, format!("{}/", self.service.panel_url()));
@@ -305,6 +350,7 @@ impl Resident for App {
         self.focused = false;
         // A textura era da janela que fechou.
         self.mascot = None;
+        self.account.forget(None);
         crate::memory::release();
     }
 
@@ -352,6 +398,8 @@ impl eframe::App for Window {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if !std::mem::replace(&mut self.placed, true) {
             fastframe_shell::window::recover_offscreen(ctx, frame);
+            // Reaberta pela bandeja, no Windows, ela viria sem o foco.
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
         let app = &mut *self.app;
         let (visible, focused, close) = ctx.input(|i| {

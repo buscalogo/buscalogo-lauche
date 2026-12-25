@@ -65,9 +65,11 @@ impl Tela {
     }
 
     fn escreve(&mut self, campo: &str, texto: &str) {
-        self.0.get_by_role_and_label(egui::accesskit::Role::TextInput, campo).focus();
+        use egui::accesskit::Role;
+        let tipo = if campo.contains("enha") { Role::PasswordInput } else { Role::TextInput };
+        self.0.get_by_role_and_label(tipo, campo).focus();
         self.0.step();
-        self.0.get_by_role_and_label(egui::accesskit::Role::TextInput, campo).type_text(texto);
+        self.0.get_by_role_and_label(tipo, campo).type_text(texto);
         self.0.step();
         self.0.step();
     }
@@ -192,4 +194,128 @@ fn sem_conta_explica_e_percebe_a_entrada() {
     t.espera("Entre na sua conta");
     s.estado().conta = true;
     t.espera("Você ainda não tem domínios");
+}
+
+#[derive(Debug)]
+struct Solto(std::path::PathBuf);
+
+impl egui::DroppedFile for Solto {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+impl Tela {
+    /// Solta um arquivo na janela.
+    fn solta(&mut self, arquivo: &std::path::Path) {
+        self.0.input_mut().dropped_files.push(std::sync::Arc::new(Solto(arquivo.to_owned())));
+        self.0.step();
+    }
+
+    /// Liga ou desliga uma chave.
+    fn alterna(&mut self, texto: &str) {
+        self.espera(texto);
+        self.0.get_by_role_and_label(egui::accesskit::Role::Switch, texto).click();
+        self.0.step();
+        self.0.step();
+    }
+
+    /// O último endereço aberto no navegador.
+    fn navegador(&self) -> Option<String> {
+        self.0.output().platform_output.commands.iter().find_map(|c| match c {
+            egui::OutputCommand::OpenUrl(u) => Some(u.url.clone()),
+            _ => None,
+        })
+    }
+}
+
+#[test]
+fn primeira_conta_e_copia_de_seguranca() {
+    let s = Servidor::novo();
+    (s.estado().conta, s.estado().cadastro) = (false, None);
+    let mut t = Tela::nova(&s.url);
+    t.clica("Criar minha conta");
+    t.escreve("Nome de usuário", "Bia");
+    t.escreve("Senha nova", "senha-da-bia");
+    t.escreve("Repita a senha", "outra-senha");
+    t.clica("Criar conta");
+    t.espera("As duas senhas estão diferentes.");
+    assert!(s.mudancas().is_empty());
+    t.escreve("Repita a senha", "");
+    // Sair da tela esquece as senhas; preenche tudo de novo.
+    t.clica("Meus domínios");
+    t.clica("Ir para Minha conta");
+    t.escreve("Nome de usuário", "Bia");
+    t.escreve("Senha nova", "senha-da-bia");
+    t.escreve("Repita a senha", "senha-da-bia");
+    t.clica("Criar conta");
+    t.espera("Conta criada.");
+    t.espera("Você entrou como bia");
+    assert_eq!(s.mudancas()[0].corpo, json!({ "username": "bia", "password": "senha-da-bia" }));
+    // Nem a senha nem o tamanho dela ficam em algum lugar da tela.
+    assert!(!format!("{:?}", t.0.root()).contains("senha-da-bia"));
+
+    // A cópia vai do Agent para o navegador, sem passar pelo app.
+    t.0.get_by_role_and_label(egui::accesskit::Role::Button, "Salvar a cópia de segurança").click();
+    t.0.step();
+    assert_eq!(t.navegador(), Some(format!("{}/api/account/export", s.url)));
+    t.clica("Já guardei o arquivo");
+    t.espera("Você disse que já guardou a cópia desta conta.");
+    assert!(!s.estado().pedidos.iter().any(|p| p.caminho.contains("export")));
+}
+
+#[test]
+fn entra_e_sai_da_conta() {
+    let s = Servidor::novo();
+    s.estado().conta = false;
+    let mut t = Tela::nova(&s.url);
+    t.clica("Entrar na conta");
+    t.espera("Esqueceu a senha?");
+    t.escreve("Nome de usuário", "ana");
+    t.escreve("Senha", "errada");
+    t.clica("Entrar na conta");
+    t.espera("O usuário ou a senha não conferem.");
+    t.escreve("Senha", "senha-da-ana");
+    t.clica("Entrar na conta");
+    t.espera("Você entrou como ana");
+    t.clica("Sair da conta");
+    assert!(s.estado().conta, "o primeiro clique só pede confirmação");
+    t.clica("Sair agora");
+    t.espera("Você saiu da conta.");
+    t.espera("Esqueceu a senha?");
+}
+
+#[test]
+fn recupera_com_o_arquivo_solto_na_janela() {
+    let s = Servidor::novo();
+    s.estado().conta = false;
+    let pasta = std::env::temp_dir().join(format!("buscalogo-ui-copia-{}", std::process::id()));
+    std::fs::create_dir_all(&pasta).unwrap();
+    let (ruim, boa) = (pasta.join("foto.json"), pasta.join("buscalogo-backup-bia.json"));
+    std::fs::write(&ruim, "{}").unwrap();
+    let chave = "ab".repeat(64);
+    std::fs::write(&boa, format!(r#"{{"user":{{"id":"7","username":"bia"}},"privateKey":"{chave}"}}"#))
+        .unwrap();
+
+    let mut t = Tela::nova(&s.url);
+    t.espera("Tudo funcionando");
+    t.clica("Minha conta");
+    t.clica("Usar a cópia de segurança");
+    t.solta(&ruim);
+    t.espera("Esse arquivo não é uma cópia de segurança do BuscaLogo Agent.");
+    t.solta(&boa);
+    t.espera("Conta bia");
+    t.escreve("Senha nova", "senha-nova");
+    t.escreve("Repita a senha", "senha-nova");
+    t.clica("Recuperar a conta");
+    assert!(s.mudancas().is_empty(), "falta aceitar a troca");
+    t.alterna("Entendi, pode usar a conta do arquivo");
+    t.clica("Recuperar a conta");
+    t.espera("Você entrou como bia");
+    assert_eq!(s.mudancas().len(), 1);
+    std::fs::remove_dir_all(pasta).unwrap();
 }

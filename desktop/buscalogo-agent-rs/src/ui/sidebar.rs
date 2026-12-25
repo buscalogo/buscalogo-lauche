@@ -22,7 +22,11 @@ pub fn show(ui: &mut Ui, current: Section, mascot: &TextureHandle, online: bool)
     brand(ui, area, mascot);
     let row = |y: f32| Rect::from_min_size(pos2(area.left(), y), vec2(area.width(), ROW));
     let top = area.top() + BRAND;
-    let sections = [("Início", Icon::House, Section::Home), ("Meus domínios", Icon::Globe, Section::Domains)];
+    let sections = [
+        ("Início", Icon::House, Section::Home),
+        ("Meus domínios", Icon::Globe, Section::Domains),
+        ("Minha conta", Icon::User, Section::Account),
+    ];
     let mut clicked = None;
     for (i, (label, icon, section)) in sections.into_iter().enumerate() {
         if item(ui, row(top + i as f32 * (ROW + 4.0)), label, icon, section == current, true) {

@@ -22,6 +22,9 @@ Os cenários estão no começo de `examples/servidor_simulado.rs`.
 - `src/api/`: cliente HTTP e frases de erro. Nada bruto do servidor vai à tela.
 - `src/domains.rs`: regras dos domínios (o que abre, situação, o que salvar).
 - `src/service.rs`: threads que fazem as consultas, fora da interface.
+- `src/secret.rs`: senhas e cópia de segurança, apagadas da memória depois do uso.
+- `src/render.rs`: OpenGL no Linux, DirectX 12 no Windows (que o executa mesmo sem
+  placa de vídeo, ao contrário do OpenGL).
 - `src/ui/`: telas. `src/desktop.rs`: ícone perto do relógio.
 - `tests/`: cliente e interface contra o Agent simulado de `tests/apoio/`.
 

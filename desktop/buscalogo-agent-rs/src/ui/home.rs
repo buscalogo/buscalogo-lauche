@@ -82,7 +82,7 @@ pub fn summary(o: &Overview) -> Summary {
     }
 }
 
-fn facts(o: &Overview) -> [Fact; 4] {
+fn facts(o: &Overview, config: &Config) -> [Fact; 4] {
     let address = o.mesh.as_ref().map(|m| m.own.address.as_str()).unwrap_or_default();
     let (tone, value, detail) = match network(o) {
         Network::Stopped => (Tone::Bad, "Desconectado", String::new()),
@@ -111,19 +111,16 @@ fn facts(o: &Overview) -> [Fact; 4] {
         Some(a) if a.account_disabled => {
             (Tone::Quiet, "Não é necessária".to_owned(), "O BuscaLogo DNS funciona sem conta")
         }
+        Some(a) if a.logged_in && config.backup_kept != a.user.public_key => {
+            (Tone::Good, a.user.username.clone(), "Já guardou a cópia de segurança? Veja em Minha conta")
+        }
         Some(a) if a.logged_in => {
             (Tone::Good, a.user.username.clone(), "A chave dos seus domínios está neste computador")
         }
-        Some(a) if a.has_account => (
-            Tone::Attention,
-            "Conta fechada".to_owned(),
-            "Entre pelo painel completo para usar seus domínios",
-        ),
-        Some(_) => (
-            Tone::Attention,
-            "Nenhuma conta".to_owned(),
-            "Crie uma no painel completo para registrar domínios",
-        ),
+        Some(a) if a.has_account => {
+            (Tone::Attention, "Conta fechada".to_owned(), "Entre nela para usar seus domínios")
+        }
+        Some(_) => (Tone::Attention, "Nenhuma conta".to_owned(), "Crie uma para registrar domínios"),
     };
     let account = Fact { icon: Icon::User, label: "Sua conta", tone, value, detail: detail.into() };
 
@@ -145,6 +142,7 @@ fn facts(o: &Overview) -> [Fact; 4] {
 #[derive(Default)]
 pub struct Output {
     pub open_panel: bool,
+    pub open_account: bool,
     pub save_config: bool,
 }
 
@@ -177,13 +175,18 @@ pub fn show(ui: &mut Ui, o: &Overview, picture: &TextureHandle, tray: bool, conf
 
         GroupBox::new().outline().show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 12.0;
-            for (i, fact) in facts(o).iter().enumerate() {
+            for (i, fact) in facts(o, config).iter().enumerate() {
                 if i > 0 {
                     rule(ui);
                 }
                 row(ui, fact);
             }
         });
+        if let Some(a) = o.account.as_ref().filter(|a| !a.logged_in && !a.account_disabled) {
+            ui.add_space(4.0);
+            let label = if a.has_account { "Entrar na conta" } else { "Criar minha conta" };
+            out.open_account = ui.add(Button::primary(label)).clicked();
+        }
         if summary.tone != Tone::Good {
             ui.add_space(4.0);
             out.open_panel |= ui.add(Button::primary("Abrir o painel completo")).clicked();
