@@ -20,11 +20,15 @@ import (
 )
 
 const (
-	maxReconnectAttempts = 5
-	reconnectBaseDelay   = 5 * time.Second
-	connectTimeout       = 10 * time.Second
-	heartbeatInterval    = 30 * time.Second
-	readWaitTimeout      = 120 * time.Second
+	connectTimeout    = 10 * time.Second
+	heartbeatInterval = 30 * time.Second
+	readWaitTimeout   = 120 * time.Second
+)
+
+// Variáveis só para o teste não esperar minutos.
+var (
+	reconnectBaseDelay = 5 * time.Second
+	reconnectMaxDelay  = time.Minute
 )
 
 type Connector struct {
@@ -49,7 +53,7 @@ type connState struct {
 	writeMu           sync.Mutex
 	reconnectAttempts int
 	lastError         string
-	state             string // connecting, connected, reconnecting, error, gave_up, stopped
+	state             string // connecting, connected, reconnecting, error, stopped
 }
 
 type SignalingStatus struct {
@@ -161,9 +165,13 @@ func (c *Connector) Stop() error {
 	c.cancel = nil
 	c.running = false
 	conns := c.connections
+	var open []*websocket.Conn
 	for _, st := range conns {
 		st.state = "stopped"
-		st.ws = nil
+		if st.ws != nil {
+			open = append(open, st.ws)
+			st.ws = nil
+		}
 	}
 	c.connections = make(map[string]*connState)
 	c.stats.ConnectedAt = 0
@@ -172,10 +180,9 @@ func (c *Connector) Stop() error {
 	if cancel != nil {
 		cancel()
 	}
-	for _, st := range conns {
-		if st.ws != nil {
-			_ = st.ws.Close()
-		}
+	// Fechar libera a leitura; sem isso a parada esperaria a próxima mensagem do servidor.
+	for _, ws := range open {
+		_ = ws.Close()
 	}
 	c.wg.Wait()
 	c.buf.Infof("p2p", "conector parado")
@@ -281,8 +288,6 @@ func (c *Connector) summaryMessageLocked(connected int) string {
 	for _, sig := range c.buildSignalingStatusesLocked() {
 		if sig.LastError != "" {
 			errs = append(errs, fmt.Sprintf("%s: %s", sig.URL, sig.LastError))
-		} else if sig.State == "gave_up" {
-			errs = append(errs, fmt.Sprintf("%s: desistiu após %d tentativas", sig.URL, sig.Attempts))
 		}
 	}
 	if len(errs) > 0 {
@@ -303,7 +308,6 @@ func (c *Connector) setConnError(serverURL string, err error) {
 	st.ws = nil
 	st.state = "error"
 	st.lastError = msg
-	st.reconnectAttempts++
 }
 
 func (c *Connector) setConnConnected(serverURL string, ws *websocket.Conn) {
@@ -511,17 +515,25 @@ func (c *Connector) send(serverURL string, ws *websocket.Conn, v any) {
 	}
 	c.mu.RLock()
 	st := c.connections[serverURL]
+	active := st != nil && st.ws == ws
 	c.mu.RUnlock()
-	if st == nil || st.ws != ws {
+	if !active {
 		return
 	}
+	// Se a conexão cair enquanto espera a vez, a escrita só devolve erro.
 	st.writeMu.Lock()
 	defer st.writeMu.Unlock()
-	if st.ws != ws {
-		return
-	}
 	_ = ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	_ = ws.WriteMessage(websocket.TextMessage, data)
+}
+
+// reconnectDelay dobra a espera a cada tentativa, até reconnectMaxDelay.
+func reconnectDelay(attempts int) time.Duration {
+	d := reconnectBaseDelay
+	for i := 1; i < attempts && d < reconnectMaxDelay; i++ {
+		d *= 2
+	}
+	return min(d, reconnectMaxDelay)
 }
 
 func (c *Connector) scheduleReconnect(ctx context.Context, serverURL string) {
@@ -537,19 +549,9 @@ func (c *Connector) scheduleReconnect(ctx context.Context, serverURL string) {
 	st.state = "reconnecting"
 	c.mu.Unlock()
 
-	if attempts > maxReconnectAttempts {
-		c.buf.Errorf("p2p", "máximo de reconexões atingido para %s", serverURL)
-		c.mu.Lock()
-		if st, ok := c.connections[serverURL]; ok {
-			st.state = "gave_up"
-			st.lastError = fmt.Sprintf("desistiu após %d tentativas de reconexão", maxReconnectAttempts)
-		}
-		c.mu.Unlock()
-		return
-	}
-
-	delay := reconnectBaseDelay * time.Duration(1<<(attempts-1))
-	c.buf.Infof("p2p", "reconectando %s (%d/%d) em %s", serverURL, attempts, maxReconnectAttempts, delay)
+	// Nunca desiste: sem esta conexão, a busca do site fica sem ninguém para responder.
+	delay := reconnectDelay(attempts)
+	c.buf.Infof("p2p", "reconectando %s (tentativa %d) em %s", serverURL, attempts, delay)
 
 	time.AfterFunc(delay, func() {
 		if ctx.Err() != nil {

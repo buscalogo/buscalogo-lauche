@@ -722,6 +722,7 @@ footer a { color: var(--accent); text-decoration: none; }
 .dns-home-dot[data-state="off"] { background: var(--red); }
 .dns-home-dot[data-state="off"]::after { content: "!"; }
 .dns-home-btn { display: block; width: 100%; padding: 14px 18px; margin-bottom: 12px; font-size: 16px; text-align: center; text-decoration: none; }
+#dns-home .dns-home-tip { margin: 8px 0 18px; font-size: 14px; min-height: 0; }
 .dns-home-link { background: none; border: 0; padding: 10px; font: inherit; font-size: 13px; color: var(--muted); text-decoration: underline; cursor: pointer; }
 body.profile-dns .badges, body.profile-dns #node-name { display: none; }
 body.profile-dns:not(.dns-details) .tabs,

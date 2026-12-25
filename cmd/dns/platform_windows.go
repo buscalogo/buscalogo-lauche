@@ -24,6 +24,7 @@ import (
 	"buscalogo-agent/internal/config"
 	"buscalogo-agent/internal/coredns"
 	"buscalogo-agent/internal/logx"
+	"buscalogo-agent/internal/navegador"
 	"buscalogo-agent/internal/openurl"
 	"buscalogo-agent/internal/paths"
 	"buscalogo-agent/internal/process"
@@ -62,6 +63,10 @@ func (m *platformMode) run(o clientOptions) bool {
 		logToFile()
 		o.noTray = true
 		o.noSetup = true // o instalador já configurou; se a pessoa desativar no painel, reiniciar não desfaz
+		// O Firefox pode ter sido instalado depois do BuscaLogo.
+		if err := navegador.EnableFirefox(); err != nil {
+			log.Printf("ajuste do Firefox: %v", err)
+		}
 		if err := winsvc.Run(serviceName, func(stop <-chan struct{}) error {
 			runClient(o, stop)
 			return nil

@@ -28,6 +28,7 @@ import (
 	"buscalogo-agent/internal/emissor"
 	"buscalogo-agent/internal/ledger"
 	"buscalogo-agent/internal/logx"
+	"buscalogo-agent/internal/navegador"
 	"buscalogo-agent/internal/p2pdomain"
 	"buscalogo-agent/internal/paths"
 	"buscalogo-agent/internal/selfupdate"
@@ -477,6 +478,9 @@ func runSystemSetup(updating bool) int {
 	} else {
 		buf.Warnf("setup", "rootCA não embutida — HTTPS .bl/.lo vai dar aviso")
 	}
+	if err := navegador.EnableFirefox(); err != nil {
+		buf.Warnf("setup", "Firefox não vai reconhecer .bl/.lo sem http://: %v", err)
+	}
 	if err := platformAfterSetup(); err != nil {
 		buf.Errorf("setup", "serviço: %v", err)
 		failed = true
@@ -525,6 +529,9 @@ func runSystemTeardown() int {
 	if err := dnsMgr.TeardownSystem(); err != nil {
 		buf.Warnf("teardown", "resolvedor do sistema: %v", err)
 		code = 1
+	}
+	if err := navegador.DisableFirefox(); err != nil {
+		buf.Warnf("teardown", "ajuste do Firefox: %v", err)
 	}
 	if err := ca.UninstallSystemTrust(buf); err != nil {
 		buf.Warnf("teardown", "rootCA do sistema: %v", err)

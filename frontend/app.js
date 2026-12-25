@@ -796,8 +796,6 @@ async function refreshScraperInfo() {
             lines.push(`${sig.url}: conectado`);
           } else if (sig.last_error) {
             lines.push(`${sig.url}: ${sig.last_error}`);
-          } else if (sig.state === "gave_up") {
-            lines.push(`${sig.url}: desistiu após ${sig.attempts || "?"} tentativas`);
           } else if (sig.state === "connecting" || sig.state === "reconnecting") {
             lines.push(`${sig.url}: reconectando…`);
           } else if (sig.state === "error") {
