@@ -127,6 +127,10 @@ func (h *AgentHelper) ForceEnsureLeaf(domains []string, certDir string) error {
 }
 
 func (h *AgentHelper) forceEnsureLeaf(domains []string, certDir string, base [][]byte) error {
+	// Com endereço nas regras, nada sai do lugar antes de a resposta ser conferida.
+	if urls := h.policyURLs(); len(urls) > 0 {
+		return h.ensure(urls, domains, certDir, base, true)
+	}
 	// Se nenhum emissor responder, o certificado atual volta: perder todos os sites por causa de
 	// um pedido que falhou seria pior que ficar sem o nome novo.
 	names := []string{LeafCertName, LeafKeyName, ChainName}
@@ -135,7 +139,7 @@ func (h *AgentHelper) forceEnsureLeaf(domains []string, certDir string, base [][
 		_ = os.Remove(p + ".antes")
 		_ = os.Rename(p, p+".antes")
 	}
-	err := h.ensureLeaf(domains, certDir, base)
+	err := h.ensure(nil, domains, certDir, base, false)
 	for _, n := range names {
 		p := filepath.Join(certDir, n)
 		if err != nil {
@@ -157,6 +161,17 @@ func (h *AgentHelper) EnsureLeaf(domains []string, certDir string) error {
 
 // ensureLeaf recebe as raízes de base (as embutidas, fora dos testes).
 func (h *AgentHelper) ensureLeaf(domains []string, certDir string, base [][]byte) error {
+	return h.ensure(h.policyURLs(), domains, certDir, base, false)
+}
+
+// ensure segue o fluxo das regras quando há urls, e a descoberta de emissores quando não há.
+// force só vale no primeiro.
+func (h *AgentHelper) ensure(urls, domains []string, certDir string, base [][]byte, force bool) error {
+	var roots [][]byte
+	if len(urls) > 0 {
+		roots = h.trustedRoots(base)
+		h.recoverPrevious(certDir, roots)
+	}
 	domains, err := NormalizeDomains(domains)
 	if err != nil {
 		return err
@@ -177,8 +192,8 @@ func (h *AgentHelper) ensureLeaf(domains []string, certDir string, base [][]byte
 			renewBefore = d
 		}
 	}
-	if urls := h.policyURLs(); len(urls) > 0 {
-		return h.ensureLeafFromPolicy(urls, domains, certDir, base, renewBefore)
+	if len(urls) > 0 {
+		return h.ensureLeafFromPolicy(urls, domains, certDir, roots, renewBefore, force)
 	}
 	certPath := filepath.Join(certDir, LeafCertName)
 	keyPath := filepath.Join(certDir, LeafKeyName)

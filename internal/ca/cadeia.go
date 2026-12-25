@@ -126,11 +126,16 @@ func parseChain(chainPEM []byte) ([]*x509.Certificate, error) {
 // diskOK confere a cadeia e a chave gravadas, como o servidor de sites as carrega. Sem
 // domínios, basta a cadeia valer para o primeiro nome do próprio certificado.
 func diskOK(certDir string, roots [][]byte, domains []string, at time.Time) bool {
-	chain, err := os.ReadFile(filepath.Join(certDir, ChainName))
+	return setOK(certDir, "", roots, domains, at)
+}
+
+// setOK é o diskOK de um conjunto: o atual (sufixo vazio) ou a cópia anterior.
+func setOK(certDir, suffix string, roots [][]byte, domains []string, at time.Time) bool {
+	chain, err := os.ReadFile(filepath.Join(certDir, ChainName+suffix))
 	if err != nil {
 		return false
 	}
-	key, err := os.ReadFile(filepath.Join(certDir, LeafKeyName))
+	key, err := os.ReadFile(filepath.Join(certDir, LeafKeyName+suffix))
 	if err != nil {
 		return false
 	}
@@ -148,16 +153,41 @@ func diskOK(certDir string, roots [][]byte, domains []string, at time.Time) bool
 	return err == nil
 }
 
-// ensureLeafFromPolicy é o EnsureLeaf quando as regras dizem onde pedir os certificados.
-func (h *AgentHelper) ensureLeafFromPolicy(urls, domains []string, certDir string, base [][]byte, renewBefore time.Duration) error {
-	roots := splitRoots(base...)
-	if len(roots) == 0 {
-		roots = splitRoots(h.RootPEM())
+// trustedRoots são as raízes aceitas no fluxo das regras: as de base (embutidas) e, só se o
+// programa não embutir nenhuma, as do cache. A última é a preferida.
+func (h *AgentHelper) trustedRoots(base [][]byte) [][]byte {
+	if roots := splitRoots(base...); len(roots) > 0 {
+		return roots
 	}
+	return splitRoots(h.RootPEM())
+}
+
+// recoverPrevious desfaz uma troca interrompida: se o conjunto atual não serve e a cópia
+// anterior serve, ela volta para o lugar.
+func (h *AgentHelper) recoverPrevious(certDir string, roots [][]byte) {
+	now := time.Now()
+	if diskOK(certDir, roots, nil, now) || !setOK(certDir, sufixoAnterior, roots, nil, now) {
+		return
+	}
+	if err := restoreLeaf(certDir, len(leafFiles)); err != nil {
+		if h.Buf != nil {
+			h.Buf.Warnf("ca", "recuperar o certificado anterior: %v", err)
+		}
+		return
+	}
+	removeSaved(certDir)
+	if h.Buf != nil {
+		h.Buf.Infof("ca", "certificado anterior recuperado de uma troca interrompida")
+	}
+}
+
+// ensureLeafFromPolicy é o EnsureLeaf quando as regras dizem onde pedir os certificados.
+// Com force, o certificado atual não é reaproveitado, mas continua no lugar até a troca.
+func (h *AgentHelper) ensureLeafFromPolicy(urls, domains []string, certDir string, roots [][]byte, renewBefore time.Duration, force bool) error {
 	if len(roots) == 0 {
 		return fmt.Errorf("nenhuma raiz confiável para conferir o certificado")
 	}
-	if diskOK(certDir, roots[len(roots)-1:], domains, time.Now().Add(renewBefore)) {
+	if !force && diskOK(certDir, roots[len(roots)-1:], domains, time.Now().Add(renewBefore)) {
 		return nil
 	}
 	err := h.requestFromPolicy(urls, domains, certDir, roots)
@@ -230,8 +260,12 @@ func requestChain(base string, priv ed25519.PrivateKey, domains []string, keyPEM
 	if _, err := tls.X509KeyPair(chainPEM, keyPEM); err != nil {
 		return nil, nil, fmt.Errorf("o certificado não é da chave pedida: %w", err)
 	}
-	if _, err := VerifyChain(chainPEM, roots, domains, time.Now()); err != nil {
+	root, err := VerifyChain(chainPEM, roots, domains, time.Now())
+	if err != nil {
 		return nil, nil, err
+	}
+	if root != len(roots)-1 {
+		return nil, nil, fmt.Errorf("cadeia recusada: termina numa raiz antiga, e não na preferida — o emissor ainda não assina com a raiz nova")
 	}
 	return certPEM, chainPEM, nil
 }

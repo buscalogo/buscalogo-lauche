@@ -6,11 +6,13 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -117,9 +119,27 @@ func GenerateLeafKeyAndCSR(dnsNames []string) (keyPEM, csrPEM []byte, err error)
 	return keyPEM, csrPEM, nil
 }
 
+// renomear é trocado nos testes para simular falha e queda no meio da troca.
+var renomear = os.Rename
+
+// sufixoAnterior marca a cópia do conjunto que está sendo substituído.
+const sufixoAnterior = ".antes"
+
+// leafFiles são os arquivos de um certificado de site, na ordem da troca. A cadeia vai por
+// último: é ela, com a chave, que o servidor carrega.
+var leafFiles = []struct {
+	name string
+	mode os.FileMode
+}{
+	{LeafKeyName, 0o600},
+	{LeafCertName, 0o644},
+	{ChainName, 0o644},
+}
+
 // WriteLeafMaterial writes site.key, site.crt and site-chain.crt into certDir.
-// Os três são preparados à parte e só então trocados: uma falha na escrita não deixa a chave
-// nova ao lado do certificado antigo.
+// Os três são preparados à parte e só então trocados. O conjunto anterior, se estiver
+// inteiro, fica em cópia (.antes) até a troca terminar: um erro o restaura na hora, e uma queda
+// do processo é desfeita no próximo início.
 func WriteLeafMaterial(certDir string, keyPEM, certPEM, chainPEM []byte) error {
 	if err := os.MkdirAll(certDir, 0o755); err != nil {
 		return err
@@ -127,34 +147,103 @@ func WriteLeafMaterial(certDir string, keyPEM, certPEM, chainPEM []byte) error {
 	if len(chainPEM) == 0 {
 		chainPEM = certPEM
 	}
-	files := []struct {
-		name string
-		data []byte
-		mode os.FileMode
-	}{
-		{LeafKeyName, keyPEM, 0o600},
-		{LeafCertName, certPEM, 0o644},
-		{ChainName, chainPEM, 0o644},
-	}
 	defer func() {
-		for _, f := range files {
+		for _, f := range leafFiles {
 			_ = os.Remove(filepath.Join(certDir, f.name+".novo"))
 		}
 	}()
-	for _, f := range files {
-		tmp := filepath.Join(certDir, f.name+".novo")
-		_ = os.Remove(tmp) // um resto antigo manteria as permissões dele
-		if err := os.WriteFile(tmp, f.data, f.mode); err != nil {
+	for i, data := range [][]byte{keyPEM, certPEM, chainPEM} {
+		f := leafFiles[i]
+		if err := writeFresh(filepath.Join(certDir, f.name+".novo"), data, f.mode); err != nil {
 			return err
 		}
 	}
-	for _, f := range files {
-		p := filepath.Join(certDir, f.name)
-		if err := os.Rename(p+".novo", p); err != nil {
+	// Um conjunto incompleto não substitui a cópia de um anterior que ainda sirva.
+	saved := pairMatches(certDir)
+	if saved {
+		if err := saveLeaf(certDir); err != nil {
 			return err
+		}
+	}
+	for i, f := range leafFiles {
+		p := filepath.Join(certDir, f.name)
+		if err := renomear(p+".novo", p); err != nil {
+			if saved {
+				if errRestore := restoreLeaf(certDir, i); errRestore != nil {
+					return fmt.Errorf("%w (e o certificado anterior não foi restaurado: %v)", err, errRestore)
+				}
+				removeSaved(certDir)
+			}
+			return err
+		}
+	}
+	removeSaved(certDir)
+	return nil
+}
+
+// removeSaved descarta a cópia do conjunto anterior.
+func removeSaved(certDir string) {
+	for _, f := range leafFiles {
+		_ = os.Remove(filepath.Join(certDir, f.name+sufixoAnterior))
+	}
+}
+
+// writeFresh grava um arquivo novo: um resto antigo manteria as permissões dele.
+func writeFresh(path string, data []byte, mode os.FileMode) error {
+	_ = os.Remove(path)
+	return os.WriteFile(path, data, mode)
+}
+
+// pairMatches informa se a chave e o certificado servidos (a cadeia, se houver) combinam.
+func pairMatches(certDir string) bool {
+	cert := filepath.Join(certDir, ChainName)
+	if _, err := os.Stat(cert); err != nil {
+		cert = filepath.Join(certDir, LeafCertName)
+	}
+	_, err := tls.LoadX509KeyPair(cert, filepath.Join(certDir, LeafKeyName))
+	return err == nil
+}
+
+// saveLeaf copia o conjunto atual para os arquivos .antes, sem tirá-lo do lugar.
+func saveLeaf(certDir string) error {
+	for _, f := range leafFiles {
+		p := filepath.Join(certDir, f.name)
+		data, err := os.ReadFile(p)
+		if errors.Is(err, os.ErrNotExist) {
+			_ = os.Remove(p + sufixoAnterior)
+			continue
+		}
+		if err == nil {
+			err = writeFresh(p+sufixoAnterior, data, f.mode)
+		}
+		if err != nil {
+			return fmt.Errorf("guardar o certificado anterior: %w", err)
 		}
 	}
 	return nil
+}
+
+// restoreLeaf devolve dos .antes os n primeiros arquivos. As cópias continuam lá, inteiras,
+// para uma queda durante a restauração poder ser refeita.
+func restoreLeaf(certDir string, n int) error {
+	var errs []error
+	for _, f := range leafFiles[:n] {
+		p := filepath.Join(certDir, f.name)
+		data, err := os.ReadFile(p + sufixoAnterior)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err == nil {
+			err = writeFresh(p+".novo", data, f.mode)
+		}
+		if err == nil {
+			err = os.Rename(p+".novo", p)
+		}
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // NormalizeDomains cleans and validates .bl/.lo hosts.
