@@ -312,3 +312,74 @@ func TestProgramaAntigoRepassaRegrasNovas(t *testing.T) {
 		t.Error("o arquivo repassado mudou")
 	}
 }
+
+// queda simula o programa morto no meio de uma gravação.
+type queda struct {
+	store.Store
+	faltam int
+}
+
+func (q *queda) PutEvent(domain string, nonce uint64, raw []byte) error {
+	if q.faltam--; q.faltam < 0 {
+		panic("programa morto")
+	}
+	return q.Store.PutEvent(domain, nonce, raw)
+}
+
+func TestReconstrucaoInterrompidaNaoPerdeEventos(t *testing.T) {
+	for _, kind := range []string{"badger", "sqlite"} {
+		for corte := range 4 {
+			m := newMesh(t)
+			e := m.engine(kind)
+			owner, now := genKey(t), time.Now()
+			var aceitos []*DomainEvent
+			for _, d := range []string{"a.bl", "b.bl", "c.bl", "d.bl"} {
+				ev := register(t, owner, d, "200::1", now)
+				aceitos = append(aceitos, ev)
+				if err := e.IngestHistorical(raw(t, ev)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			file := filepath.Join(t.TempDir(), "politica.json")
+			_ = e.LoadPolicy(file)
+			func() {
+				defer func() {
+					if recover() == nil {
+						t.Fatal("a reconstrução não foi interrompida")
+					}
+				}()
+				_, _ = NewEngine(&queda{e.Store(), corte}, nil).comArquivo(file).OfferPolicy(m.policy(1, m.issuer, aceitos...))
+			}()
+
+			// O programa volta. As regras novas podem vir embutidas ou chegar depois, pela rede.
+			embeddedPolicy = m.policy(1, m.issuer, aceitos...)
+			novo := NewEngine(e.Store(), nil)
+			if err := novo.LoadPolicy(file); err != nil {
+				t.Fatal(err)
+			}
+			for _, ev := range aceitos {
+				m.wantIP(novo, ev.Domain, "200::1")
+			}
+			if l, _ := filepath.Glob(filepath.Join(filepath.Dir(file), "*")); len(l) != 1 {
+				t.Errorf("sobraram arquivos: %v", l)
+			}
+		}
+	}
+}
+
+func (e *Engine) comArquivo(file string) *Engine { e.policyFile = file; return e }
+
+func TestFecharEsperaAReconstrucao(t *testing.T) {
+	m := newMesh(t)
+	e := m.engine("badger")
+	e.mu.Lock()
+	fim := make(chan struct{})
+	go func() { _ = e.Close(); close(fim) }()
+	select {
+	case <-fim:
+		t.Fatal("fechou com o registro em uso")
+	case <-time.After(200 * time.Millisecond):
+	}
+	e.mu.Unlock()
+	<-fim
+}

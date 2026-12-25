@@ -232,7 +232,6 @@ func inicia(home string, cfg *config.Config, buf *logx.Buffer, p *parada, ln net
 
 	var ledgerEng *ledger.Engine
 	var domainGossip *p2pdomain.Service
-	var regStore store.Store
 	if cfg.RegistryEnabled() {
 		st, err := store.Open(cfg.Registry.Engine, cfg.Registry.Path)
 		if errors.Is(err, store.ErrInUse) {
@@ -241,17 +240,12 @@ func inicia(home string, cfg *config.Config, buf *logx.Buffer, p *parada, ln net
 		if err != nil {
 			buf.Errorf("agent", "registry store: %v", err)
 		} else {
-			regStore = st
-			ledgerEng = ledger.NewEngine(st, buf)
-			ledgerEng.SetOnHostsWrite(func(path string) {
+			ledgerEng = ligaRegistro(st, buf, p, func(path string) {
 				buf.Infof("ledger", "hosts atualizado: %s", path)
 				if cfg.DNS.Enabled {
 					_, _ = cdns.WriteCorefile()
 				}
 			})
-			if err := emissor.Connect(ledgerEng); err != nil {
-				buf.Warnf("agent", "política de domínios: %v", err)
-			}
 			if _, err := st.WriteHostsFile(); err != nil {
 				buf.Warnf("agent", "registry hosts: %v", err)
 			}
@@ -265,10 +259,7 @@ func inicia(home string, cfg *config.Config, buf *logx.Buffer, p *parada, ln net
 			} else if config.DefaultRegistryYggIP != "" {
 				buf.Infof("agent", "DefaultRegistryYggIP=%s (sem static_peers na config)", config.DefaultRegistryYggIP)
 			}
-			p.aoParar("registro de domínios", func() {
-				_ = domainGossip.Stop()
-				_ = regStore.Close()
-			})
+			p.aoParar("malha de domínios", func() { _ = domainGossip.Stop() })
 		}
 	}
 
@@ -495,6 +486,18 @@ func inicia(home string, cfg *config.Config, buf *logx.Buffer, p *parada, ln net
 	buf.Infof("agent", "painel web em %s", panelURL)
 
 	return tray.New(panelURL, buf, cfg, cdns, ygg, cdb, scr, sitesMgr, nil), nil
+}
+
+// ligaRegistro cria o motor do registro de domínios e aplica as regras assinadas, o que pode
+// refazer o registro inteiro. A parada é inscrita antes disso e espera o motor terminar.
+func ligaRegistro(st store.Store, buf *logx.Buffer, p *parada, aoGravarHosts func(string)) *ledger.Engine {
+	eng := ledger.NewEngine(st, buf)
+	eng.SetOnHostsWrite(aoGravarHosts)
+	p.porUltimo("registro de domínios", func() { _ = eng.Close() })
+	if err := emissor.Connect(eng); err != nil {
+		buf.Warnf("agent", "política de domínios: %v", err)
+	}
+	return eng
 }
 
 func cleanupStaleProcesses(buf *logx.Buffer) {

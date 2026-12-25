@@ -10,8 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
+
+	"buscalogo-agent/internal/guarda"
 )
 
 // Como a posse de um domínio é decidida
@@ -180,7 +183,34 @@ func (e *Engine) LoadPolicy(file string) error {
 			e.buf.Warnf("ledger", "política de domínios ignorada: %v", err)
 		}
 	}
+	// Sem nenhuma política para aplicar, a reconstrução interrompida termina pela regra antiga.
+	if e.Policy() == nil {
+		if raws := e.interrompidos(); len(raws) > 0 {
+			e.IngestHistoricalBatch(raws)
+			_ = os.Remove(e.copiaDosEventos())
+		}
+	}
 	return nil
+}
+
+// copiaDosEventos é onde os eventos ficam a salvo enquanto o ledger é refeito ("" = sem cópia).
+func (e *Engine) copiaDosEventos() string {
+	if e.policyFile == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(e.policyFile), "registro-em-reconstrucao.json")
+}
+
+// interrompidos devolve os eventos de uma reconstrução que o programa não chegou a terminar.
+func (e *Engine) interrompidos() (raws [][]byte) {
+	b, err := os.ReadFile(e.copiaDosEventos())
+	if err != nil {
+		return nil
+	}
+	if err := json.Unmarshal(b, &raws); err != nil && e.buf != nil {
+		e.buf.Warnf("ledger", "cópia dos eventos ilegível: %v", err)
+	}
+	return raws
 }
 
 // OfferPolicy recebe uma política de qualquer origem. Só troca se for assinada e mais nova.
@@ -213,15 +243,30 @@ func (e *Engine) OfferPolicy(raw []byte) (bool, error) {
 }
 
 // enforceLocked passa a valer p. Se algum registro atual não passa na regra nova, o ledger é
-// refeito a partir dos eventos guardados; o que faltar volta na próxima sincronização.
+// refeito a partir dos eventos guardados; o que faltar volta na próxima sincronização. Eles ficam
+// copiados em um arquivo até o fim: se o programa for morto no meio, o próximo início recomeça.
 func (e *Engine) enforceLocked(p *Policy) error {
 	raws, err := e.store.ListAllEvents()
 	if err != nil {
 		return err
 	}
+	antes := e.policy
 	e.policy = p
-	if e.conformsLocked(raws) {
+	resto := e.interrompidos()
+	if len(resto) == 0 && e.conformsLocked(raws) {
 		return nil
+	}
+	raws = append(raws, resto...)
+	copia := e.copiaDosEventos()
+	if copia != "" {
+		b, err := json.Marshal(raws)
+		if err == nil {
+			err = guarda.Grava(copia, b)
+		}
+		if err != nil {
+			e.policy = antes
+			return fmt.Errorf("guardar os eventos antes de refazer o registro: %w", err)
+		}
 	}
 	if err := e.store.Reset(); err != nil {
 		return err
@@ -244,6 +289,9 @@ func (e *Engine) enforceLocked(p *Policy) error {
 	}
 	if path, err := e.store.WriteHostsFile(); err == nil && e.onHostsWrite != nil {
 		e.onHostsWrite(path)
+	}
+	if copia != "" {
+		_ = os.Remove(copia)
 	}
 	return nil
 }
