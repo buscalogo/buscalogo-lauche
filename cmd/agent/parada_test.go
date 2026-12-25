@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"context"
 	"errors"
 	"net"
@@ -156,5 +157,29 @@ func TestAPIFechaComOPainelAberto(t *testing.T) {
 	}
 	if d := time.Since(inicio); d > 3*time.Second {
 		t.Errorf("levou %s", d)
+	}
+}
+
+// O registro só fecha depois da API e dos sites, que ainda podem estar atendendo.
+func TestRegistroFechaPorUltimo(t *testing.T) {
+	p := novaParada(logx.NewBuffer(16))
+	var ordem []string
+	p.porUltimo("registro", func() { ordem = append(ordem, "registro") })
+	p.aoParar("API", func() { time.Sleep(200 * time.Millisecond); ordem = append(ordem, "API") })
+	p.para()
+	if fmt.Sprint(ordem) != "[API registro]" {
+		t.Error(ordem)
+	}
+	// Um serviço travado não impede que ele seja fechado.
+	p = novaParada(logx.NewBuffer(16))
+	p.prazo = time.Second
+	fechou := make(chan struct{})
+	p.porUltimo("registro", func() { close(fechou) })
+	p.aoParar("travado", func() { select {} })
+	p.para()
+	select {
+	case <-fechou:
+	default:
+		t.Error("o registro ficou aberto")
 	}
 }

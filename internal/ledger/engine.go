@@ -49,6 +49,13 @@ func (e *Engine) SetOnHostsWrite(fn func(path string)) { e.onHostsWrite = fn }
 
 func (e *Engine) Store() store.Store { return e.store }
 
+// Close fecha o registro depois do que o motor estiver fazendo, inclusive refazê-lo por inteiro.
+func (e *Engine) Close() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.store.Close()
+}
+
 // Apply valida e aplica um evento; retorna se mudou estado DNS.
 func (e *Engine) Apply(ev *DomainEvent) (applied bool, err error) {
 	e.mu.Lock()
