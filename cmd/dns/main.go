@@ -189,7 +189,7 @@ func runClient(o clientOptions, stop <-chan struct{}) {
 				return
 			}
 			if pem, err := caHelper.EnsureRoot(); err == nil && len(pem) > 0 {
-				if err := ca.InstallSystemTrust(buf, pem); err != nil {
+				if err := ca.InstallSystemTrust(buf, ca.MergeRoots(pem)...); err != nil {
 					buf.Warnf("ca", "rootCA no trust store do sistema: %v", err)
 				}
 			}
@@ -392,7 +392,7 @@ func installTrust(buf *logx.Buffer, h *ca.AgentHelper, installDeps bool) error {
 		buf.Warnf("ca", "rootCA indisponível — HTTPS .bl/.lo vai mostrar aviso até sincronizar: %v", err)
 		return fmt.Errorf("rootCA indisponível: %w", err)
 	}
-	st, err := ca.InstallEverywhere(buf, pem, installDeps)
+	st, err := ca.InstallEverywhere(buf, ca.MergeRoots(pem), installDeps)
 	if err != nil {
 		buf.Warnf("ca", "instalação da rootCA incompleta: %v", err)
 	}
@@ -414,12 +414,12 @@ func printTrustState(err error) {
 // Não pede privilégio: o certutil vem como dependência do pacote e a parte do sistema
 // já foi feita pelo instalador.
 func runUserTrust() int {
-	pem, ok := ca.EmbeddedRootPEM()
-	if !ok {
+	roots := ca.EmbeddedRootsPEM()
+	if len(roots) == 0 {
 		printTrustState(fmt.Errorf("rootCA não embutida neste binário"))
 		return 1
 	}
-	_, err := ca.InstallUserTrust(nil, pem)
+	_, err := ca.InstallUserTrust(nil, roots...)
 	printTrustState(err)
 	if err != nil {
 		return 1
@@ -468,8 +468,8 @@ func runSystemSetup(updating bool) int {
 	} else {
 		buf.Infof("setup", "DNS do sistema apontado para o BuscaLogo")
 	}
-	if pem, ok := ca.EmbeddedRootPEM(); ok {
-		if err := ca.InstallSystemTrust(buf, pem); err != nil {
+	if roots := ca.EmbeddedRootsPEM(); len(roots) > 0 {
+		if err := ca.InstallSystemTrust(buf, roots...); err != nil {
 			buf.Errorf("setup", "rootCA no sistema: %v", err)
 			failed = true
 		} else {

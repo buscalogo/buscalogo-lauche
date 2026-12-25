@@ -24,11 +24,11 @@ func CurrentTrustState() TrustState {
 	}
 }
 
-// InstallEverywhere instala a rootCA no SO, nos navegadores (NSS) e nos apps do usuário.
+// InstallEverywhere instala as raízes no SO, nos navegadores (NSS) e nos apps do usuário.
 // Com installDeps, instala antes o certutil da distro se faltar. Cada etapa é independente:
 // uma falha não impede as outras, e o erro devolvido junta o que não deu certo.
-func InstallEverywhere(buf systemAppender, rootPEM []byte, installDeps bool) (TrustState, error) {
-	if len(rootPEM) == 0 {
+func InstallEverywhere(buf systemAppender, rootsPEM [][]byte, installDeps bool) (TrustState, error) {
+	if len(rootsPEM) == 0 {
 		return CurrentTrustState(), errors.New("rootCA indisponível")
 	}
 	var errs []error
@@ -38,11 +38,11 @@ func InstallEverywhere(buf systemAppender, rootPEM []byte, installDeps bool) (Tr
 		}
 	}
 	if !SystemTrustInstalled() {
-		if err := InstallSystemTrust(buf, rootPEM); err != nil {
+		if err := InstallSystemTrust(buf, rootsPEM...); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	if _, err := InstallUserTrust(buf, rootPEM); err != nil {
+	if _, err := InstallUserTrust(buf, rootsPEM...); err != nil {
 		errs = append(errs, err)
 	}
 	return CurrentTrustState(), errors.Join(errs...)

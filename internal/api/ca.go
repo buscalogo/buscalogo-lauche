@@ -140,13 +140,10 @@ func (s *Server) handleCAInstallTrust(w http.ResponseWriter, r *http.Request) {
 	if s.sites != nil {
 		_ = s.sites.CachedRootPEM()
 	}
-	pemBytes, err := s.rootCAPEM()
-	if err != nil || len(pemBytes) == 0 {
-		if emb, ok := ca.EmbeddedRootPEM(); ok {
-			pemBytes = emb
-		}
-	}
-	if len(pemBytes) == 0 {
+	// As embutidas mais a do cache/registry, se for outra.
+	pemBytes, _ := s.rootCAPEM()
+	roots := ca.MergeRoots(pemBytes)
+	if len(roots) == 0 {
 		writeErr(w, http.StatusServiceUnavailable, "rootCA.pem indisponível — sincronize com um registry ou reinstale o Agent")
 		return
 	}
@@ -154,8 +151,8 @@ func (s *Server) handleCAInstallTrust(w http.ResponseWriter, r *http.Request) {
 	if err := ca.EnsureCertutil(s.buf); err != nil {
 		s.buf.Warnf("ca", "certutil: %v", err)
 	}
-	sysErr := ca.InstallSystemTrust(s.buf, pemBytes)
-	user, userErr := ca.InstallUserTrust(s.buf, pemBytes)
+	sysErr := ca.InstallSystemTrust(s.buf, roots...)
+	user, userErr := ca.InstallUserTrust(s.buf, roots...)
 	if sysErr != nil && userErr != nil && len(user.Browsers) == 0 && len(user.Apps) == 0 {
 		writeErr(w, http.StatusInternalServerError, "sistema: %v; apps: %v", sysErr, userErr)
 		return

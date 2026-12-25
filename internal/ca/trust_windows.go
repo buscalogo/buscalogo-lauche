@@ -6,9 +6,13 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"buscalogo-agent/internal/paths"
 )
 
 type systemAppender interface {
@@ -55,33 +59,57 @@ func findInStore(store windows.Handle, ctx *windows.CertContext) *windows.CertCo
 	return found
 }
 
-// SystemTrustInstalled informa se a rootCA embutida já é confiável na máquina (não exige admin).
+// SystemTrustInstalled informa se todas as raízes embutidas já são confiáveis na máquina (não
+// exige admin).
 func SystemTrustInstalled() bool {
-	rootPEM, ok := EmbeddedRootPEM()
-	if !ok {
+	roots := EmbeddedRootsPEM()
+	if len(roots) == 0 {
 		return false
 	}
-	ctx, err := certContext(rootPEM)
-	if err != nil {
-		return false
-	}
-	defer windows.CertFreeCertificateContext(ctx)
 	store, err := openMachineRoot(true)
 	if err != nil {
 		return false
 	}
 	defer windows.CertCloseStore(store, 0)
-	found := findInStore(store, ctx)
-	if found == nil {
-		return false
+	for _, rootPEM := range roots {
+		ctx, err := certContext(rootPEM)
+		if err != nil {
+			return false
+		}
+		found := findInStore(store, ctx)
+		_ = windows.CertFreeCertificateContext(ctx)
+		if found == nil {
+			return false
+		}
+		_ = windows.CertFreeCertificateContext(found)
 	}
-	_ = windows.CertFreeCertificateContext(found)
 	return true
 }
 
-// InstallSystemTrust adiciona a rootCA ao repositório da máquina (exige Administrador).
-// A raiz entra habilitada só para HTTPS: não vale para assinar programas nem e-mail.
-func InstallSystemTrust(buf systemAppender, rootPEM []byte) error {
+// InstallSystemTrust adiciona as raízes ao repositório da máquina (exige Administrador).
+// Cada raiz entra habilitada só para HTTPS: não vale para assinar programas nem e-mail.
+func InstallSystemTrust(buf systemAppender, rootsPEM ...[]byte) error {
+	roots := splitRoots(rootsPEM...)
+	if len(roots) == 0 {
+		return errors.New("rootCA inválida (PEM)")
+	}
+	store, err := openMachineRoot(false)
+	if err != nil {
+		return fmt.Errorf("abrir repositório de raízes (precisa de Administrador): %w", err)
+	}
+	defer windows.CertCloseStore(store, 0)
+	for _, rootPEM := range roots {
+		if err := addRoot(store, rootPEM); err != nil {
+			return err
+		}
+	}
+	if buf != nil {
+		fmt.Fprintf(buf, "[ca] %d raiz(es) instalada(s) no repositório de raízes do Windows (só HTTPS)\n", len(roots))
+	}
+	return nil
+}
+
+func addRoot(store windows.Handle, rootPEM []byte) error {
 	ctx, err := certContext(rootPEM)
 	if err != nil {
 		return err
@@ -92,49 +120,50 @@ func InstallSystemTrust(buf systemAppender, rootPEM []byte) error {
 	if r, _, e := procCertSetProp.Call(uintptr(unsafe.Pointer(ctx)), certEnhKeyUsagePropID, 0, uintptr(unsafe.Pointer(&blob))); r == 0 {
 		return fmt.Errorf("limitar a rootCA a HTTPS: %w", e)
 	}
-
-	store, err := openMachineRoot(false)
-	if err != nil {
-		return fmt.Errorf("abrir repositório de raízes (precisa de Administrador): %w", err)
-	}
-	defer windows.CertCloseStore(store, 0)
 	if err := windows.CertAddCertificateContextToStore(store, ctx, windows.CERT_STORE_ADD_REPLACE_EXISTING, nil); err != nil {
 		return fmt.Errorf("gravar rootCA: %w", err)
-	}
-	if buf != nil {
-		fmt.Fprintf(buf, "[ca] rootCA instalada no repositório de raízes do Windows (só HTTPS)\n")
 	}
 	return nil
 }
 
-// UninstallSystemTrust remove a rootCA do repositório da máquina.
+// UninstallSystemTrust remove do repositório da máquina as raízes embutidas e a que estiver no
+// cache local (pode ter vindo de um registry).
 func UninstallSystemTrust(buf systemAppender) error {
-	rootPEM, ok := EmbeddedRootPEM()
-	if !ok {
+	var cached []byte
+	if dir, err := paths.Certs(); err == nil {
+		cached, _ = os.ReadFile(filepath.Join(dir, RootCertName))
+	}
+	roots := MergeRoots(cached)
+	if len(roots) == 0 {
 		return nil
 	}
-	ctx, err := certContext(rootPEM)
-	if err != nil {
-		return err
-	}
-	defer windows.CertFreeCertificateContext(ctx)
 	store, err := openMachineRoot(false)
 	if err != nil {
 		return fmt.Errorf("abrir repositório de raízes (precisa de Administrador): %w", err)
 	}
 	defer windows.CertCloseStore(store, 0)
-	found := findInStore(store, ctx)
-	if found == nil {
-		return nil
+	var errs []error
+	for _, rootPEM := range roots {
+		ctx, err := certContext(rootPEM)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		found := findInStore(store, ctx)
+		_ = windows.CertFreeCertificateContext(ctx)
+		if found == nil {
+			continue
+		}
+		// CertDeleteCertificateFromStore libera o contexto, com ou sem erro.
+		if err := windows.CertDeleteCertificateFromStore(found); err != nil {
+			errs = append(errs, fmt.Errorf("remover rootCA: %w", err))
+			continue
+		}
+		if buf != nil {
+			fmt.Fprintf(buf, "[ca] rootCA removida do repositório de raízes do Windows\n")
+		}
 	}
-	// CertDeleteCertificateFromStore libera o contexto, com ou sem erro.
-	if err := windows.CertDeleteCertificateFromStore(found); err != nil {
-		return fmt.Errorf("remover rootCA: %w", err)
-	}
-	if buf != nil {
-		fmt.Fprintf(buf, "[ca] rootCA removida do repositório de raízes do Windows\n")
-	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func EnsureRootFile(destPath string, rootPEM []byte) error {

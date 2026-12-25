@@ -1,6 +1,7 @@
 package sites
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -62,11 +63,8 @@ func (m *Manager) LeafCertInfo() map[string]any {
 }
 
 func (m *Manager) leafFileSignedByRoot(rootPEM []byte) bool {
-	if len(rootPEM) == 0 {
-		if emb, ok := ca.EmbeddedRootPEM(); ok {
-			rootPEM = emb
-		}
-	}
+	// Vale qualquer raiz confiável: as embutidas e a do cache.
+	rootPEM = bytes.Join(ca.MergeRoots(rootPEM), nil)
 	if len(rootPEM) == 0 {
 		return false
 	}

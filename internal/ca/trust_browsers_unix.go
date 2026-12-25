@@ -12,6 +12,7 @@ import (
 
 const (
 	browserTrustNick = "BuscaLogo Root CA"
+	maxNSSRoots      = 8 // teto de entradas nossas procuradas em cada banco NSS
 	caEnvFileName    = "99-buscalogo-ca.conf"
 	caShellSnippet   = `# BuscaLogo mesh CA (HTTPS .bl/.lo)
 [ -f "$HOME/.config/buscalogo/ca.env" ] && . "$HOME/.config/buscalogo/ca.env"
@@ -92,12 +93,12 @@ func nssDBDirs(home string) []string {
 	return dbs
 }
 
-// BrowserTrustInstalled reports whether at least one user NSS DB has the BuscaLogo root.
+// BrowserTrustInstalled informa se ao menos um banco NSS do usuário tem todas as raízes.
 func BrowserTrustInstalled() bool {
 	return len(BrowserTrustProfiles()) > 0
 }
 
-// BrowserTrustProfiles returns NSS DB paths that already contain the BuscaLogo root.
+// BrowserTrustProfiles devolve os bancos NSS que já têm todas as raízes embutidas.
 func BrowserTrustProfiles() []string {
 	certutil, err := exec.LookPath("certutil")
 	if err != nil {
@@ -107,27 +108,65 @@ func BrowserTrustProfiles() []string {
 	if err != nil {
 		return nil
 	}
+	want := EmbeddedRootsPEM()
 	var out []string
 	for _, db := range nssDBDirs(home) {
 		if _, err := os.Stat(filepath.Join(db, "cert9.db")); err != nil {
 			continue
 		}
-		cmd := exec.Command(certutil, "-d", "sql:"+db, "-L", "-n", browserTrustNick)
-		if err := cmd.Run(); err == nil {
+		if nssHasRoots(certutil, db, want) {
 			out = append(out, db)
 		}
 	}
 	return out
 }
 
-// AppTrustInstalled reports whether IDE/CLI env hooks for the mesh CA are present.
+// nssNickname é o nome da i-ésima raiz no NSS: "BuscaLogo Root CA", "BuscaLogo Root CA 2"…
+func nssNickname(i int) string {
+	if i == 0 {
+		return browserTrustNick
+	}
+	return fmt.Sprintf("%s %d", browserTrustNick, i+1)
+}
+
+// nssExport devolve, em PEM, o que o banco guarda sob os nossos nomes. Com o mesmo Subject, o
+// NSS responde a um nome com todas as raízes; por isso quem usa compara o certificado.
+func nssExport(certutil, db string) []byte {
+	var all []byte
+	for i := range maxNSSRoots {
+		out, err := exec.Command(certutil, "-d", "sql:"+db, "-L", "-n", nssNickname(i), "-a").Output()
+		if err != nil {
+			break
+		}
+		all = append(all, out...)
+	}
+	return all
+}
+
+// nssHasRoots informa se o banco tem todas as raízes de want (ou, sem nenhuma em want, a nossa).
+func nssHasRoots(certutil, db string, want [][]byte) bool {
+	got := nssExport(certutil, db)
+	return len(got) > 0 && containsRoots(got, want)
+}
+
+// removeNSSRoots apaga todas as raízes BuscaLogo do banco (o -D leva um certificado por vez).
+func removeNSSRoots(certutil, db string) {
+	for i := range maxNSSRoots {
+		for range maxNSSRoots {
+			if exec.Command(certutil, "-d", "sql:"+db, "-D", "-n", nssNickname(i)).Run() != nil {
+				break
+			}
+		}
+	}
+}
+
+// AppTrustInstalled informa se os ganchos de IDE/CLI existem e apontam para todas as raízes.
 func AppTrustInstalled() bool {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return false
 	}
-	cert := userRootCAPath(home)
-	if _, err := os.Stat(cert); err != nil {
+	if !userFilesHaveRoots(home, EmbeddedRootsPEM()) {
 		return false
 	}
 	envd := filepath.Join(home, ".config", "environment.d", caEnvFileName)
@@ -139,6 +178,20 @@ func AppTrustInstalled() bool {
 	return err == nil
 }
 
+// userFilesHaveRoots confere o rootCA.pem (NODE_EXTRA_CA_CERTS) e, se existir, o
+// ca-bundle.crt (SSL_CERT_FILE) do usuário.
+func userFilesHaveRoots(home string, want [][]byte) bool {
+	b, err := os.ReadFile(userRootCAPath(home))
+	if err != nil || !containsRoots(b, want) {
+		return false
+	}
+	bundle, err := os.ReadFile(userBundlePath(home))
+	if os.IsNotExist(err) {
+		return true
+	}
+	return err == nil && containsRoots(bundle, want)
+}
+
 func userRootCAPath(home string) string {
 	return filepath.Join(home, ".buscalogo", "data", "certs", "rootCA.pem")
 }
@@ -147,20 +200,22 @@ func userBundlePath(home string) string {
 	return filepath.Join(home, ".buscalogo", "data", "certs", "ca-bundle.crt")
 }
 
-// InstallBrowserTrust installs rootPEM into user NSS DBs (Firefox / Chromium / Brave / IDEs).
-func InstallBrowserTrust(buf systemAppender, rootPEM []byte) (installed []string, err error) {
-	res, err := InstallUserTrust(buf, rootPEM)
+// InstallBrowserTrust instala as raízes nos bancos NSS (Firefox / Chromium / Brave / IDEs).
+func InstallBrowserTrust(buf systemAppender, rootsPEM ...[]byte) (installed []string, err error) {
+	res, err := InstallUserTrust(buf, rootsPEM...)
 	return res.Browsers, err
 }
 
-// InstallUserTrust installs the mesh root for browsers, Electron IDEs (VS Code/Cursor/Trae),
+// InstallUserTrust installs the mesh roots for browsers, Electron IDEs (VS Code/Cursor/Trae),
 // Node tooling (NODE_EXTRA_CA_CERTS) and OpenSSL-based apps (SSL_CERT_FILE bundle).
 // Zed and most native apps pick up the system store; Electron/Node need the env hooks.
-func InstallUserTrust(buf systemAppender, rootPEM []byte) (UserTrustResult, error) {
+func InstallUserTrust(buf systemAppender, rootsPEM ...[]byte) (UserTrustResult, error) {
 	var res UserTrustResult
-	if len(rootPEM) == 0 {
+	roots := splitRoots(rootsPEM...)
+	if len(roots) == 0 {
 		return res, fmt.Errorf("root PEM vazio")
 	}
+	rootPEM := bundlePEM(roots) // rootCA.pem e ca-bundle.crt levam todas
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return res, err
@@ -191,7 +246,7 @@ func InstallUserTrust(buf systemAppender, rootPEM []byte) (UserTrustResult, erro
 		res.Apps = append(res.Apps, ff...)
 	}
 
-	browsers, nssErr := installNSSTrust(buf, home, rootPEM)
+	browsers, nssErr := installNSSTrust(buf, home, roots)
 	res.Browsers = browsers
 	if nssErr != nil && len(browsers) == 0 && len(res.Apps) == 0 {
 		return res, nssErr
@@ -324,22 +379,23 @@ func ensureShellSnippet(home string, apps *[]string) {
 	}
 }
 
-func installNSSTrust(buf systemAppender, home string, rootPEM []byte) ([]string, error) {
+func installNSSTrust(buf systemAppender, home string, roots [][]byte) ([]string, error) {
 	certutil, err := exec.LookPath("certutil")
 	if err != nil {
 		return nil, fmt.Errorf("certutil não encontrado (instale libnss3-tools) — Firefox/Brave/Chromium precisam da CA no NSS")
 	}
-	tmp, err := os.CreateTemp("", "buscalogo-root-*.pem")
+	stage, err := os.MkdirTemp("", "buscalogo-root-*")
 	if err != nil {
 		return nil, err
 	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-	if _, err := tmp.Write(rootPEM); err != nil {
-		_ = tmp.Close()
-		return nil, err
+	defer os.RemoveAll(stage)
+	files := make([]string, len(roots))
+	for i, root := range roots {
+		files[i] = filepath.Join(stage, fmt.Sprintf("raiz-%d.pem", i+1))
+		if err := os.WriteFile(files[i], root, 0o600); err != nil {
+			return nil, err
+		}
 	}
-	_ = tmp.Close()
 
 	pki := filepath.Join(home, ".pki", "nssdb")
 	_ = os.MkdirAll(pki, 0o700)
@@ -356,12 +412,16 @@ func installNSSTrust(buf systemAppender, home string, rootPEM []byte) ([]string,
 		if _, err := os.Stat(filepath.Join(db, "cert9.db")); err != nil && db != pki {
 			continue
 		}
-		sqlDB := "sql:" + db
-		_ = exec.Command(certutil, "-d", sqlDB, "-D", "-n", browserTrustNick).Run()
-		cmd := exec.Command(certutil, "-d", sqlDB, "-A", "-t", "C,,", "-n", browserTrustNick, "-i", tmpPath)
-		out, runErr := cmd.CombinedOutput()
-		if runErr != nil {
-			logf(buf, "ca: NSS %s: %v (%s)\n", db, runErr, strings.TrimSpace(string(out)))
+		removeNSSRoots(certutil, db)
+		ok := true
+		for i, file := range files {
+			cmd := exec.Command(certutil, "-d", "sql:"+db, "-A", "-t", "C,,", "-n", nssNickname(i), "-i", file)
+			if out, runErr := cmd.CombinedOutput(); runErr != nil {
+				logf(buf, "ca: NSS %s: %v (%s)\n", db, runErr, strings.TrimSpace(string(out)))
+				ok = false
+			}
+		}
+		if !ok {
 			continue
 		}
 		installed = append(installed, db)

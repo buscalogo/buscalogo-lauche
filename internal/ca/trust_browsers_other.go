@@ -17,10 +17,10 @@ func BrowserTrustProfiles() []string { return nil }
 
 func AppTrustInstalled() bool { return false }
 
-func InstallBrowserTrust(_ systemAppender, _ []byte) ([]string, error) {
+func InstallBrowserTrust(_ systemAppender, _ ...[]byte) ([]string, error) {
 	return nil, nil
 }
 
-func InstallUserTrust(_ systemAppender, _ []byte) (UserTrustResult, error) {
+func InstallUserTrust(_ systemAppender, _ ...[]byte) (UserTrustResult, error) {
 	return UserTrustResult{}, nil
 }

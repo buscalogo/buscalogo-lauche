@@ -283,7 +283,7 @@ func runAgent(stop <-chan struct{}, headless bool) error {
 		if ca.BrowserTrustInstalled() && ca.AppTrustInstalled() {
 			return
 		}
-		res, err := ca.InstallUserTrust(buf, pem)
+		res, err := ca.InstallUserTrust(buf, ca.MergeRoots(pem)...)
 		if err != nil {
 			buf.Warnf("ca", "auto-install trust user-space: %v", err)
 			return

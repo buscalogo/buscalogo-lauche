@@ -2,12 +2,12 @@ package ca
 
 import (
 	"crypto/ed25519"
-	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -37,10 +37,14 @@ type AgentHelper struct {
 	root []byte
 }
 
-// SetRootCache stores a root PEM in memory and data/certs/rootCA.pem.
+// SetRootCache guarda em memória e em data/certs/rootCA.pem a raiz recebida junto com as
+// embutidas: o mesmo arquivo alimenta o NODE_EXTRA_CA_CERTS, que precisa de todas.
 func (h *AgentHelper) SetRootCache(pemBytes []byte) error {
 	if len(pemBytes) == 0 {
 		return fmt.Errorf("root vazio")
+	}
+	if roots := MergeRoots(pemBytes); len(roots) > 0 {
+		pemBytes = bundlePEM(roots)
 	}
 	h.mu.Lock()
 	h.root = append([]byte{}, pemBytes...)
@@ -154,12 +158,8 @@ func (h *AgentHelper) EnsureLeaf(domains []string, certDir string) error {
 	}
 	certPath := filepath.Join(certDir, LeafCertName)
 	keyPath := filepath.Join(certDir, LeafKeyName)
-	rootPEM := h.RootPEM()
-	if len(rootPEM) == 0 {
-		if emb, ok := EmbeddedRootPEM(); ok {
-			rootPEM = emb
-		}
-	}
+	// Na troca de raiz valem a antiga e a nova: as embutidas mais a que estiver em cache.
+	rootPEM := bundlePEM(MergeRoots(h.RootPEM()))
 	if leafOK(certPath, keyPath, domains, renewBefore, rootPEM) {
 		return nil
 	}
@@ -178,8 +178,7 @@ func (h *AgentHelper) EnsureLeaf(domains []string, certDir string) error {
 	if len(bases) == 0 {
 		return fmt.Errorf("nenhum registry CA configurado — defina ca.issue_url ou registry.static_peers")
 	}
-	wantFP := expectedRootFingerprint(rootPEM)
-	issuers, probeNotes := h.discoverIssuers(bases, wantFP)
+	issuers, probeNotes := h.discoverIssuers(bases, rootFingerprints(rootPEM)...)
 	if len(issuers) == 0 {
 		detail := strings.Join(probeNotes, "; ")
 		if detail == "" {
@@ -262,9 +261,9 @@ func (h *AgentHelper) issueBases() []string {
 }
 
 // discoverIssuers probes candidates in parallel and keeps only nodes that
-// advertise can_issue with the mesh root fingerprint.
+// advertise can_issue with one of the mesh root fingerprints.
 // Returns apt issuers and short notes about rejected/unreachable candidates.
-func (h *AgentHelper) discoverIssuers(bases []string, wantFP string) ([]IssuerProbe, []string) {
+func (h *AgentHelper) discoverIssuers(bases []string, wantFPs ...string) ([]IssuerProbe, []string) {
 	type result struct {
 		idx int
 		p   *IssuerProbe
@@ -311,9 +310,9 @@ func (h *AgentHelper) discoverIssuers(bases []string, wantFP string) ([]IssuerPr
 			addNote(fmt.Sprintf("%s can_issue=false", shortenBase(p.BaseURL)))
 			continue
 		}
-		if wantFP != "" && p.Fingerprint != "" && p.Fingerprint != wantFP {
+		if len(wantFPs) > 0 && p.Fingerprint != "" && !slices.Contains(wantFPs, p.Fingerprint) {
 			if h.Buf != nil {
-				h.Buf.Warnf("ca", "registry %s fingerprint divergente (got=%s want=%s) — ignorado", p.BaseURL, p.Fingerprint, wantFP)
+				h.Buf.Warnf("ca", "registry %s fingerprint divergente (got=%s want=%s) — ignorado", p.BaseURL, p.Fingerprint, strings.Join(wantFPs, ","))
 			}
 			addNote(fmt.Sprintf("%s fp divergente", shortenBase(p.BaseURL)))
 			continue
@@ -334,27 +333,6 @@ func shortenBase(u string) string {
 		return u[:45] + "…"
 	}
 	return u
-}
-
-func expectedRootFingerprint(rootPEM []byte) string {
-	if len(rootPEM) == 0 {
-		if emb, ok := EmbeddedRootPEM(); ok {
-			rootPEM = emb
-		}
-	}
-	if len(rootPEM) == 0 {
-		return ""
-	}
-	block, _ := pem.Decode(rootPEM)
-	if block == nil {
-		return ""
-	}
-	cert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		return ""
-	}
-	sum := sha256.Sum256(cert.Raw)
-	return fmt.Sprintf("%x", sum[:])
 }
 
 func leafOK(certPath, keyPath string, wantDomains []string, renewBefore time.Duration, rootPEM []byte) bool {
