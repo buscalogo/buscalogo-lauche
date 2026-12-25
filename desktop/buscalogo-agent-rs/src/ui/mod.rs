@@ -1,0 +1,409 @@
+//! Interface em egui, com fontes, tema e componentes do FastFrame.
+//!
+//! Aqui não há rede nem espera: a interface pede ao [`Service`] e lê o que já
+//! chegou. O [`App`] vive mais que a janela: fechada para a bandeja, ela é
+//! destruída, com a memória de vídeo, e o app continua com pouca memória.
+
+mod domains;
+mod editor;
+mod home;
+mod sidebar;
+mod theme;
+mod title_bar;
+mod widgets;
+
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+use egui::{CornerRadius, Frame, Key, Modifiers, TextureHandle, Ui, ViewportCommand};
+use fastframe_shell::window::Geometry;
+use fastframe_shell::{Closed, Headless, Held, Resident};
+use fastframe_ui::{Button, Label, Progress, TextRole, tokens};
+
+use crate::api::ApiError;
+use crate::config::{Appearance, Config, Store, WindowState};
+use crate::desktop::{Desktop, TrayEvent, icon};
+use crate::identity::{APP_ID, APP_NAME};
+use crate::service::{Event, Overview, Service};
+use domains::DomainsView;
+use sidebar::Clicked;
+
+/// Intervalo entre consultas com a janela à vista e só com a bandeja.
+const REFRESH: Duration = Duration::from_secs(10);
+const REFRESH_HIDDEN: Duration = Duration::from_secs(60);
+const MASCOT: f32 = 72.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    Home,
+    Domains,
+}
+
+/// O que o app precisa para existir.
+pub struct Parts {
+    pub store: Store,
+    pub config: Config,
+    pub service: Service,
+    pub events: Receiver<Event>,
+    pub desktop: Desktop,
+}
+
+pub struct App {
+    store: Store,
+    config: Config,
+    service: Service,
+    events: Receiver<Event>,
+    desktop: Desktop,
+    section: Section,
+    /// Última resposta boa do Agent.
+    overview: Option<Overview>,
+    /// Por que a última consulta falhou.
+    down: Option<ApiError>,
+    /// Há uma consulta em andamento?
+    asking: bool,
+    asked: Option<Instant>,
+    domains: DomainsView,
+    mascot: Option<TextureHandle>,
+    quit: bool,
+    /// A janela está fechando para a bandeja.
+    hide: bool,
+    /// Pedido para mostrar a janela.
+    show: bool,
+    visible: bool,
+    focused: bool,
+    /// Quando a janela mudou de lugar ou tamanho pela última vez.
+    geometry_changed: Option<Instant>,
+}
+
+impl App {
+    pub fn new(parts: Parts) -> Self {
+        let Parts { store, config, service, events, desktop } = parts;
+        Self {
+            store,
+            config,
+            service,
+            events,
+            desktop,
+            section: Section::Home,
+            overview: None,
+            down: None,
+            asking: false,
+            asked: None,
+            domains: DomainsView::default(),
+            mascot: None,
+            quit: false,
+            hide: false,
+            show: false,
+            visible: false,
+            focused: false,
+            geometry_changed: None,
+        }
+    }
+
+    pub fn viewport(&self) -> egui::ViewportBuilder {
+        let WindowState { size, position, maximized } = self.config.window;
+        let builder = egui::ViewportBuilder::default()
+            .with_title(APP_NAME)
+            .with_app_id(APP_ID)
+            .with_icon(egui::IconData { rgba: icon(128), width: 128, height: 128 })
+            .with_inner_size([1000.0, 720.0])
+            .with_min_inner_size([880.0, 520.0])
+            .with_decorations(!fastframe_titlebar::enabled())
+            // Para os cantos arredondados da barra própria.
+            .with_transparent(true);
+        Geometry { size, position, maximized }.apply(builder)
+    }
+
+    // ------------------------------------------------------------- eventos
+
+    fn handle(&mut self, event: Event) {
+        match event {
+            Event::ShowWindow => self.show = true,
+            Event::Overview(result) => self.answered(result),
+            Event::Portfolio(result) => self.domains.received(result, &self.service),
+            Event::Looked { name, result } => self.domains.looked(&name, result),
+            Event::Registered { name, result } => self.domains.registered(&name, result, &self.service),
+            Event::Saved(result) => self.domains.saved(result, &self.service),
+            Event::Probed(result) => self.domains.probed(result, &self.service),
+            Event::Scanned(ports) => self.domains.scanned(ports),
+        }
+    }
+
+    fn answered(&mut self, result: Result<Box<Overview>, ApiError>) {
+        self.asking = false;
+        match result {
+            Ok(o) => {
+                let signed_in = o.account.as_ref().map(|a| a.logged_in);
+                let back = self.down.take().is_some();
+                let changed = signed_in.is_some_and(|s| self.domains.outdated(s));
+                if self.section == Section::Domains && (back || changed) {
+                    self.domains.reload(&self.service);
+                }
+                self.desktop.set_status(home::summary(&o).title);
+                self.overview = Some(*o);
+            }
+            Err(e) => {
+                self.desktop.set_status(if e == ApiError::Offline {
+                    "O Agent não está em execução"
+                } else {
+                    "O Agent não respondeu"
+                });
+                self.down = Some(e);
+            }
+        }
+    }
+
+    fn ask(&mut self) {
+        if !std::mem::replace(&mut self.asking, true) {
+            self.asked = Some(Instant::now());
+            self.service.overview();
+        }
+    }
+
+    /// Trabalho comum à janela e ao segundo plano. Devolve quanto falta para
+    /// a próxima consulta.
+    pub fn background(&mut self, every: Duration) -> Duration {
+        while let Ok(event) = self.events.try_recv() {
+            self.handle(event);
+        }
+        for event in self.desktop.events() {
+            match event {
+                // Com a janela aberta e à vista, o clique a esconde.
+                TrayEvent::Toggle if self.visible && self.focused => self.hide = true,
+                TrayEvent::Toggle | TrayEvent::Show | TrayEvent::Menu("mostrar") => self.show = true,
+                TrayEvent::Menu("esconder") => self.hide = true,
+                TrayEvent::Menu("sair") => self.quit = true,
+                _ => {}
+            }
+        }
+        let left = self.asked.map_or(Duration::ZERO, |t| every.saturating_sub(t.elapsed()));
+        if left.is_zero() {
+            self.ask();
+            return every;
+        }
+        left
+    }
+
+    fn go(&mut self, section: Section) {
+        self.section = section;
+        if section == Section::Domains {
+            self.domains.reload(&self.service);
+        }
+    }
+
+    // ------------------------------------------------------------- desenho
+
+    /// Conteúdo da janela, sem os contornos dela.
+    pub fn draw(&mut self, ui: &mut Ui) {
+        title_bar::show(ui);
+        let pressed = |key| ui.ctx().input_mut(|i| i.consume_key(Modifiers::CTRL, key));
+        let shortcut = if pressed(Key::Num1) {
+            Some(Section::Home)
+        } else {
+            pressed(Key::Num2).then_some(Section::Domains)
+        };
+        let picture = self.mascot.get_or_insert_with(|| widgets::load_mascot(ui.ctx(), MASCOT)).clone();
+        let colors = tokens(ui.ctx()).colors.clone();
+        let radius = title_bar::corner(ui.ctx());
+        let online = self.down.is_none();
+
+        let left = CornerRadius { nw: 0, ne: 0, sw: radius, se: 0 };
+        let clicked = egui::Panel::left("telas")
+            .exact_size(sidebar::WIDTH)
+            .resizable(false)
+            .frame(Frame::new().fill(colors.sidebar.background).corner_radius(left))
+            .show(ui, |ui| sidebar::show(ui, self.section, &picture, online))
+            .inner;
+        let right = CornerRadius { nw: 0, ne: 0, sw: 0, se: radius };
+        let frame = Frame::new().fill(colors.background).corner_radius(right);
+        let mut panel = false;
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| match (&self.down, &self.overview) {
+            (Some(e), _) => {
+                if unavailable(ui, e, &picture, self.asking) {
+                    self.ask();
+                }
+            }
+            (None, None) => waiting(ui),
+            (None, Some(o)) if self.section == Section::Home => {
+                let tray = self.desktop.has_tray();
+                let out = home::show(ui, o, &picture, tray, &mut self.config);
+                panel |= out.open_panel;
+                if out.save_config {
+                    theme::apply(ui.ctx(), self.config.appearance);
+                    self.store.save(&self.config);
+                }
+            }
+            (None, Some(_)) => panel |= self.domains.show(ui, &self.service),
+        });
+        match clicked {
+            Some(Clicked::Section(section)) => self.go(section),
+            Some(Clicked::Panel) => panel = true,
+            None => {}
+        }
+        if let Some(section) = shortcut {
+            self.go(section);
+        }
+        if panel {
+            widgets::open(ui, format!("{}/", self.service.panel_url()));
+        }
+    }
+}
+
+fn waiting(ui: &mut Ui) {
+    ui.vertical_centered(|ui| {
+        ui.add_space(ui.available_height() * 0.4);
+        ui.add(Progress::new().label("Procurando o Agent"));
+        ui.add_space(8.0);
+        widgets::muted(ui, "Procurando o Agent…");
+    });
+}
+
+/// O Agent não responde. `true` se a pessoa pediu para tentar de novo.
+fn unavailable(ui: &mut Ui, e: &ApiError, picture: &TextureHandle, asking: bool) -> bool {
+    let (title, text) = if *e == ApiError::Offline {
+        (
+            "O Agent não está em execução",
+            "Esta janela funciona junto com o BuscaLogo Agent, que trabalha em segundo plano. \
+             Abra o BuscaLogo Agent ou reinicie o computador."
+                .to_owned(),
+        )
+    } else {
+        ("O Agent não respondeu como esperado", e.to_string())
+    };
+    let color = tokens(ui.ctx()).colors.muted_foreground;
+    ui.vertical_centered(|ui| {
+        ui.set_max_width(460.0);
+        ui.add_space(ui.available_height() * 0.22);
+        widgets::mascot(ui, picture, MASCOT);
+        ui.add_space(14.0);
+        ui.add(Label::new(title).font(TextRole::Title).align(egui::Align::Center));
+        ui.add_space(4.0);
+        ui.add(Label::new(text).color(color).align(egui::Align::Center));
+        ui.add_space(14.0);
+        let retry = ui.add(Button::primary("Tentar de novo").loading(asking).disabled(asking)).clicked();
+        ui.add_space(8.0);
+        ui.add(
+            Label::new("A tela também se atualiza sozinha.")
+                .font(TextRole::Subheadline)
+                .color(color)
+                .align(egui::Align::Center),
+        );
+        retry
+    })
+    .inner
+}
+
+impl Resident for App {
+    fn closed(&self) -> Closed {
+        if self.hide && !self.quit { Closed::Hide } else { Closed::Quit }
+    }
+
+    fn window_gone(&mut self) {
+        self.hide = false;
+        self.show = false;
+        self.visible = false;
+        self.focused = false;
+        // A textura era da janela que fechou.
+        self.mascot = None;
+        crate::memory::release();
+    }
+
+    fn headless_frame(&mut self, _ctx: &egui::Context) -> Headless {
+        let left = self.background(REFRESH_HIDDEN);
+        self.hide = false;
+        if self.quit {
+            Headless::Quit
+        } else if std::mem::take(&mut self.show) {
+            // Dados frescos ao reabrir.
+            self.ask();
+            Headless::Show
+        } else {
+            Headless::WaitFor(left)
+        }
+    }
+
+    fn shutdown(&mut self) {
+        self.store.save(&self.config);
+        self.store.flush();
+    }
+}
+
+/// A janela, que segura o app enquanto existe.
+pub struct Window {
+    app: Held<App>,
+    placed: bool,
+}
+
+impl Window {
+    pub fn new(ctx: &egui::Context, app: Held<App>) -> Self {
+        setup(ctx, app.config.appearance);
+        Self { app, placed: false }
+    }
+}
+
+/// Prepara o tema e as fontes de um contexto novo.
+pub fn setup(ctx: &egui::Context, appearance: Appearance) {
+    theme::setup(ctx);
+    theme::apply(ctx, appearance);
+}
+
+impl eframe::App for Window {
+    /// Roda também com a janela minimizada ou coberta, quando `ui` não roda.
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if !std::mem::replace(&mut self.placed, true) {
+            fastframe_shell::window::recover_offscreen(ctx, frame);
+        }
+        let app = &mut *self.app;
+        let (visible, focused, close) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.visible() != Some(false), v.focused.unwrap_or(false), v.close_requested())
+        });
+        app.visible = visible;
+        app.focused = focused;
+        let left = app.background(if visible { REFRESH } else { REFRESH_HIDDEN });
+        ctx.request_repaint_after(left);
+
+        let WindowState { size, position, maximized } = app.config.window;
+        let mut geometry = Geometry { size, position, maximized };
+        if geometry.remember(ctx) {
+            let Geometry { size, position, maximized } = geometry;
+            app.config.window = WindowState { size, position, maximized };
+            app.geometry_changed = Some(Instant::now());
+        }
+        // Só grava quando a janela para de se mover.
+        if let Some(since) = app.geometry_changed {
+            match Duration::from_secs(1).checked_sub(since.elapsed()) {
+                Some(left) => ctx.request_repaint_after(left),
+                None => {
+                    app.geometry_changed = None;
+                    app.store.save(&app.config);
+                }
+            }
+        }
+
+        if std::mem::take(&mut app.show) {
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+        }
+        if close && !app.quit && app.config.close_to_tray && app.desktop.has_tray() {
+            app.hide = true;
+        } else if (app.quit || app.hide) && !close {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        self.app.draw(ui);
+        title_bar::finish(ui, frame);
+    }
+
+    /// Transparente fora dos cantos arredondados.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
+    fn auto_save_interval(&self) -> Duration {
+        // Nada é guardado pelo eframe.
+        Duration::MAX
+    }
+}
