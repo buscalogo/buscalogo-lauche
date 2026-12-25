@@ -165,3 +165,31 @@ func TestConsultaDeContaNaoEntregaASessao(t *testing.T) {
 		t.Errorf("entrada pela rede: %d", w.Code)
 	}
 }
+
+// Salvar de novo um site com o destino que a lista mostrou não troca a senha pela máscara.
+func TestSalvarSiteComDestinoMascarado(t *testing.T) {
+	s := agenteParado(t)
+	carregaSite(t, s)
+	salva := func(host, upstream string) int {
+		r := httptest.NewRequest("POST", "/api/sites", strings.NewReader(`{"host":"`+host+`","type":"proxy","upstream":"`+upstream+`","enabled":true}`))
+		r.Host, r.RemoteAddr = "127.0.0.1:9970", "127.0.0.1:1"
+		w := httptest.NewRecorder()
+		s.srv.Handler.ServeHTTP(w, r)
+		return w.Code
+	}
+	const guardado = "http://ana:segredo-site@127.0.0.1:3000"
+	if c := salva("x.bl", "http://ana:***@127.0.0.1:3000"); c != 200 || s.cfg.Snapshot().Sites[0].Upstream != guardado {
+		t.Errorf("%d: a senha foi trocada pela máscara", c)
+	}
+	for _, caso := range [][2]string{{"x.bl", "http://ana:***@127.0.0.1:4000"}, {"y.bl", "http://ana:***@127.0.0.1:3000"}} {
+		if c := salva(caso[0], caso[1]); c != 400 {
+			t.Errorf("%v: %d", caso, c)
+		}
+	}
+	if l := s.cfg.Snapshot().Sites; len(l) != 1 || l[0].Upstream != guardado {
+		t.Error("a recusa mudou os sites")
+	}
+	if c := salva("x.bl", "http://ana:nova@127.0.0.1:4000"); c != 200 || s.cfg.Snapshot().Sites[0].Upstream != "http://ana:nova@127.0.0.1:4000" {
+		t.Errorf("trocar a senha de verdade: %d", c)
+	}
+}

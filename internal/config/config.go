@@ -673,6 +673,12 @@ func (c *Config) EnsureWebExternalListen() error {
 func (c *Config) SetP2P(p P2P) error {
 	applyP2PDefaults(&p)
 	c.mu.Lock()
+	urls, err := desmascaraLista(p.SignalingURLs, c.P2P.SignalingURLs)
+	if err != nil {
+		c.mu.Unlock()
+		return err
+	}
+	p.SignalingURLs = urls
 	c.P2P = p
 	c.mu.Unlock()
 	return c.Save()
@@ -896,7 +902,9 @@ func (c *Config) MergeJSON(in []byte) error {
 			return fmt.Errorf("campo %s: %w", key, err)
 		}
 	}
-	mantemSegredos(&base, atual)
+	if err := mantemSegredos(&base, atual); err != nil {
+		return err
+	}
 	c.Data = base
 	return nil
 }

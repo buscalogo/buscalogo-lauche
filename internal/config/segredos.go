@@ -1,6 +1,8 @@
 package config
 
 import (
+	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 )
@@ -30,38 +32,67 @@ func MascaraURLs(urls []string) []string {
 	return out
 }
 
-// desmascara devolve o endereço guardado que corresponde ao que voltou mascarado.
-func desmascara(u string, guardados []string) string {
+// ErrMascara recusa gravar a máscara no lugar de uma senha.
+var ErrMascara = errors.New("o endereço mudou e a senha dele está escondida (***); escreva a senha de novo")
+
+var mascaraNoEndereco = regexp.MustCompile(`^[^/?#]*://[^/?#]*:\*\*\*@|[?&][^=&#]*=\*\*\*(?:[&#]|$)`)
+
+// Desmascara devolve o endereço guardado que corresponde ao que voltou mascarado. Se nenhum
+// corresponder, o endereço mudou e a senha se perderia: devolve ErrMascara.
+func Desmascara(u string, guardados ...string) (string, error) {
 	if slices.Contains(guardados, u) {
-		return u
+		return u, nil
 	}
 	for _, g := range guardados {
-		if g != MascaraURL(g) && MascaraURL(g) == u {
-			return g
+		if MascaraURL(g) == u {
+			return g, nil
 		}
 	}
-	return u
+	if mascaraNoEndereco.MatchString(u) {
+		return "", ErrMascara
+	}
+	return u, nil
+}
+
+func desmascaraLista(urls, guardados []string) ([]string, error) {
+	out := slices.Clone(urls)
+	for i, u := range out {
+		var err error
+		if out[i], err = Desmascara(u, guardados...); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // mantemSegredos recoloca em novo os segredos que voltaram mascarados.
-func mantemSegredos(novo *Data, atual Data) {
+func mantemSegredos(novo *Data, atual Data) (err error) {
 	if novo.API.Token == Mascara {
 		novo.API.Token = atual.API.Token
 	}
 	if novo.CouchDB.AdminPassword == Mascara || novo.CouchDB.AdminPassword == "" {
 		novo.CouchDB.AdminPassword = atual.CouchDB.AdminPassword
 	}
-	for i, u := range novo.Yggdrasil.Peers {
-		novo.Yggdrasil.Peers[i] = desmascara(u, atual.Yggdrasil.Peers)
+	if novo.Yggdrasil.Peers, err = desmascaraLista(novo.Yggdrasil.Peers, atual.Yggdrasil.Peers); err != nil {
+		return fmt.Errorf("peers da rede: %w", err)
 	}
-	for i, u := range novo.P2P.SignalingURLs {
-		novo.P2P.SignalingURLs[i] = desmascara(u, atual.P2P.SignalingURLs)
+	if novo.P2P.SignalingURLs, err = desmascaraLista(novo.P2P.SignalingURLs, atual.P2P.SignalingURLs); err != nil {
+		return fmt.Errorf("servidores de busca: %w", err)
 	}
-	for i := range novo.Sites {
-		for _, s := range atual.Sites {
-			if s.Host == novo.Sites[i].Host {
-				novo.Sites[i].Upstream = desmascara(novo.Sites[i].Upstream, []string{s.Upstream})
-			}
+	for i, n := range novo.Sites {
+		if novo.Sites[i].Upstream, err = Desmascara(n.Upstream, UpstreamDe(atual.Sites, n.Host)); err != nil {
+			return fmt.Errorf("site %s: %w", n.Host, err)
 		}
 	}
+	return nil
+}
+
+// UpstreamDe devolve o destino guardado para um site ("" = não há).
+func UpstreamDe(sites []Site, host string) string {
+	for _, s := range sites {
+		if s.Host == host {
+			return s.Upstream
+		}
+	}
+	return ""
 }

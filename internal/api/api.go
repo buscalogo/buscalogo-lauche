@@ -1773,8 +1773,14 @@ func (s *Server) handleSitesAdd(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "upstream é obrigatório para sites proxy")
 		return
 	}
-	// remove duplicado com mesmo host
 	cur := s.cfg.Snapshot().Sites
+	// A lista mostra o destino com a senha escondida; salvar o que ela mostrou mantém a senha.
+	upstream, err := config.Desmascara(p.Upstream, config.UpstreamDe(cur, p.Host))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	// remove duplicado com mesmo host
 	filtered := make([]config.Site, 0, len(cur)+1)
 	for _, st := range cur {
 		if st.Host != p.Host {
@@ -1785,7 +1791,7 @@ func (s *Server) handleSitesAdd(w http.ResponseWriter, r *http.Request) {
 		Host:     p.Host,
 		Type:     p.Type,
 		Root:     p.Root,
-		Upstream: p.Upstream,
+		Upstream: upstream,
 		Enabled:  p.Enabled,
 	})
 	s.cfg.SetSites(filtered)
