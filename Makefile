@@ -37,7 +37,8 @@ all: build
 
 build:
 	@if [ -n "$(REGISTRY_YGG_IP)" ]; then echo ">> registry seed: $(REGISTRY_YGG_IP)"; else echo ">> registry seed: (nenhum — use ../registry/ygg.ip)"; fi
-	$(GO) build -ldflags "$(LDFLAGS)" -o $(APP) ./cmd/agent
+	@# Sem cgo: o compilador C do servidor de build usa instruções (AVX) que processadores antigos não têm.
+	CGO_ENABLED=0 $(GO) build -ldflags "$(LDFLAGS)" -o $(APP) ./cmd/agent
 
 # Cliente base "só usar a rede": mesh Ygg + DNS .bl/.lo + rootCA (sem conta/scraper/sites).
 # -tags registry: não embute o CouchDB.

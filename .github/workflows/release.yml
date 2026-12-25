@@ -75,7 +75,8 @@ jobs:
           chmod +x scripts/package-registry-deb.sh
 
           # amd64 — assets já baixados pelo make assets (deb agent)
-          go build -tags registry -ldflags "$LDFLAGS" \
+          # Sem cgo, como no arm64: o gcc do runner gera AVX, e processadores antigos não rodam.
+          CGO_ENABLED=0 go build -tags registry -ldflags "$LDFLAGS" \
             -o "dist/buscalogo-registry_${VERSION}_linux_amd64" ./cmd/registry
           chmod +x "dist/buscalogo-registry_${VERSION}_linux_amd64"
           BINARY="dist/buscalogo-registry_${VERSION}_linux_amd64" ARCH=amd64 VERSION="$VERSION" \
