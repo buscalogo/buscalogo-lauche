@@ -757,27 +757,24 @@ func (c *Config) PublicSnapshot() Data {
 	return d
 }
 
+// snapshotLocked copia a config inteira, com listas próprias. Partir de c.Data, e não de uma lista
+// de seções, garante que nenhuma se perca quando o painel salva a cópia de volta.
 func (c *Config) snapshotLocked() Data {
-	sites := make([]Site, len(c.Sites))
-	copy(sites, c.Sites)
-	return Data{
-		Node:      c.Node,
-		API:       c.API,
-		Web:       c.Web,
-		DNS:       c.DNS,
-		Yggdrasil: c.Yggdrasil,
-		CouchDB:   c.CouchDB,
-		Sites:     sites,
-		Scraper:   c.Scraper,
-		P2P: P2P{
-			Enabled:            BoolPtr(c.P2P.EnabledOrDefault()),
-			SignalingURLs:      append([]string(nil), c.P2P.SignalingURLs...),
-			MaxResultsPerQuery: c.P2P.MaxResultsPerQuery,
-		},
-		Update:    c.Update,
-		Cache:     c.Cache,
-		Bootstrap: append([]string(nil), c.Bootstrap...),
+	d := c.Data
+	d.Sites = slices.Clone(d.Sites)
+	for _, l := range []*[]string{
+		&d.Bootstrap, &d.DNS.Upstream, &d.DNS.SearchDomains, &d.Yggdrasil.Peers, &d.Yggdrasil.DnsServers, &d.CouchDB.Databases,
+		&d.Scraper.BlockedDomains, &d.Scraper.AllowedDomains, &d.P2P.SignalingURLs, &d.Registry.BootstrapPeers, &d.Registry.StaticPeers,
+	} {
+		*l = slices.Clone(*l)
 	}
+	d.P2P.Enabled = BoolPtr(d.P2P.EnabledOrDefault())
+	for _, b := range []**bool{&d.Registry.Enabled, &d.Update.Enabled} {
+		if *b != nil {
+			*b = BoolPtr(**b)
+		}
+	}
+	return d
 }
 
 // SetSites substitui a lista de sites de forma thread-safe.
@@ -843,8 +840,6 @@ func (c *Config) MergeJSON(in []byte) error {
 		return err
 	}
 	base, atual := c.snapshotLocked(), c.snapshotLocked()
-	// O Unmarshal reaproveita a lista que recebe; sem a cópia ele escreveria por cima da atual.
-	base.Yggdrasil.Peers = slices.Clone(base.Yggdrasil.Peers)
 	for key, val := range raw {
 		var err error
 		switch key {
