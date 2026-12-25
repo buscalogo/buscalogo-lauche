@@ -145,11 +145,25 @@ func (s *Server) fromPanel(r *http.Request) bool {
 	return !foreign && fromThisMachine(r) || s.tokenOK(r) || s.accountFromRequest(r) != nil
 }
 
-// fromThisMachine diz se o pedido saiu deste computador, sem passar por outro servidor.
+// fromThisMachine diz se o pedido saiu deste computador, sem passar por outro servidor, e para um
+// endereço dele. O nome no Host importa: um site pode apontar o próprio nome para 127.0.0.1, e o
+// navegador passaria a tratar a API como parte desse site.
 func fromThisMachine(r *http.Request) bool {
-	host, _, _ := net.SplitHostPort(r.RemoteAddr)
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback() && r.Header.Get("X-Forwarded-For") == ""
+	from, _, _ := net.SplitHostPort(r.RemoteAddr)
+	ip := net.ParseIP(from)
+	return ip != nil && ip.IsLoopback() && r.Header.Get("X-Forwarded-For") == "" && ownHost(r.Host)
+}
+
+// ownHost aceita localhost e os endereços IP deste computador, com ou sem a porta.
+func ownHost(host string) bool {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && isOwnIP(ip)
 }
 
 // secretGate protege essas rotas, inclusive na leitura: só o painel deste computador, ou quem

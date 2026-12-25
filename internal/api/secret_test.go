@@ -1,6 +1,7 @@
 package api
 
 import (
+	"net"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -128,5 +129,38 @@ func TestPainelAbertoPelaRede(t *testing.T) {
 	}
 	if w := pede("POST", "/api/account/register", `{"username":"outra","password":"secret12","substituir_conta":true}`, host, rede, "Cookie", cookie); w.Code != 200 {
 		t.Errorf("substituir a conta: %d %s", w.Code, w.Body)
+	}
+}
+
+// Um site pode apontar o próprio nome para 127.0.0.1 e ler a API como se fosse a página dela. O
+// navegador ainda manda o nome do site no Host.
+func TestNomeDeOutroSiteApontadoParaCa(t *testing.T) {
+	t.Setenv("BUSCALOGO_HOME", t.TempDir())
+	cfg := config.Default()
+	cfg.API.Listen = "0.0.0.0:9970"
+	s := New(cfg, logx.NewBuffer(16), nil, nil, nil, nil, account.New(nil, nil), nil, nil, nil, nil, nil, nil)
+	pede := func(host string) int {
+		r := httptest.NewRequest("GET", "/api/config", nil)
+		r.Host, r.RemoteAddr = host, "127.0.0.1:1"
+		w := httptest.NewRecorder()
+		s.srv.Handler.ServeHTTP(w, r)
+		return w.Code
+	}
+	for _, h := range []string{"mau.exemplo:9970", "mau.exemplo", "127.0.0.1.mau.exemplo:9970", "203.0.113.7:9970", ""} {
+		if c := pede(h); c != 403 {
+			t.Errorf("%q: %d", h, c)
+		}
+	}
+	locais := []string{"127.0.0.1:9970", "localhost:9970", "LOCALHOST:9970", "[::1]:9970", "127.0.0.1"}
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok {
+			locais = append(locais, net.JoinHostPort(n.IP.String(), "9970"))
+		}
+	}
+	for _, h := range locais {
+		if c := pede(h); c != 200 {
+			t.Errorf("%q: %d", h, c)
+		}
 	}
 }
