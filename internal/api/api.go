@@ -123,15 +123,24 @@ func (s *Server) hostGuard(next http.Handler) http.Handler {
 	})
 }
 
-// corsLocal permite o shell Neutralino, extensões do navegador e páginas *.bl / *.lo.
+// corsLocal deixa o app desktop e as extensões do navegador lerem a API. Páginas *.bl e *.lo só
+// leem o que openToWeb lista.
 func (s *Server) corsLocal(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if origin := r.Header.Get("Origin"); isAllowedCORSOrigin(origin) {
+		w.Header().Add("Vary", "Origin")
+		origin := r.Header.Get("Origin")
+		switch {
+		case !isAllowedCORSOrigin(origin):
+		case !webOrigin(r):
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
-			w.Header().Set("Vary", "Origin")
+		case openToWeb(r.URL.Path):
+			// Página de um site da rede: só as rotas públicas, e sem a sessão da pessoa.
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
@@ -955,6 +964,20 @@ func (s *Server) handleAccountMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.account.RestoreSession()
+	// Num servidor aberto à rede, quem não entrou só fica sabendo que precisa entrar: a sessão que
+	// está ativa é de outra pessoa.
+	if !s.fromPanel(r) {
+		has := s.account.HasAccount()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":             true,
+			"logged_in":      false,
+			"has_account":    has,
+			"setup_required": !has,
+			"login_required": has,
+			"locked":         true,
+		})
+		return
+	}
 	// Sessão persistida conta como logada mesmo sem cookie (Neutralino perde cookie no restart).
 	if tok := s.account.SessionToken(); tok != "" && s.account.Current() != nil {
 		s.setAccountCookie(w, tok)
@@ -1240,7 +1263,7 @@ func (s *Server) handleP2PStatus(w http.ResponseWriter, r *http.Request) {
 		"stats":     st,
 		"config": map[string]any{
 			"enabled":        s.cfg.P2PEnabled(),
-			"signaling_urls": s.cfg.P2P.SignalingURLs,
+			"signaling_urls": config.MascaraURLs(s.cfg.P2P.SignalingURLs),
 			"max_results":    s.cfg.P2P.MaxResultsPerQuery,
 		},
 	})
@@ -1636,6 +1659,9 @@ func (s *Server) handleYggInfo(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "info": map[string]any{"reachable": false}})
 		return
 	}
+	for i := range info.Peers {
+		info.Peers[i].Endpoint = config.MascaraURL(info.Peers[i].Endpoint)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "info": info})
 }
 
@@ -1670,8 +1696,17 @@ func (s *Server) handleYggImportIdentity(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "yggdrasil": s.ygg.Status()})
 }
 
+// publicSites lista os sites sem as senhas dos endereços de destino.
+func (s *Server) publicSites() []sites.Site {
+	list := s.sites.ListSites()
+	for i := range list {
+		list[i].Upstream = config.MascaraURL(list[i].Upstream)
+	}
+	return list
+}
+
 func (s *Server) handleSitesList(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"sites": s.sites.ListSites()})
+	writeJSON(w, http.StatusOK, map[string]any{"sites": s.publicSites()})
 }
 
 type sitePayload struct {
@@ -1732,7 +1767,7 @@ func (s *Server) handleSitesAdd(w http.ResponseWriter, r *http.Request) {
 		_, _ = s.coredns.WriteCorefile()
 	}
 	s.tryRenewSiteTLS()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sites": s.sites.ListSites()})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sites": s.publicSites()})
 }
 
 func (s *Server) handleSitesDelete(w http.ResponseWriter, r *http.Request) {
@@ -1762,7 +1797,7 @@ func (s *Server) handleSitesDelete(w http.ResponseWriter, r *http.Request) {
 		_, _ = s.coredns.WriteCorefile()
 	}
 	s.tryRenewSiteTLS()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sites": s.sites.ListSites()})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sites": s.publicSites()})
 }
 
 // tryRenewSiteTLS pede leaf CA de novo (best-effort) após mudar sites/domínios.

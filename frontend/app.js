@@ -669,11 +669,14 @@ async function regenerateCouchPassword() {
     const passEl = $("#couch-admin-pass");
     const userEl = $("#couch-admin-user");
     if (userEl) userEl.textContent = d.admin_user || "\u2014";
+    // Só aqui a senha aparece: as rotas de consulta não a devolvem mais.
     if (passEl) {
       passEl.textContent = d.admin_password || "\u2014";
       passEl.dataset.secret = d.admin_password || "";
     }
-    toast("Nova senha gerada!");
+    const copyBtn = $("#couch-copy-pass");
+    if (copyBtn) copyBtn.style.display = d.admin_password ? "" : "none";
+    toast("Nova senha gerada! Copie agora: ela só aparece desta vez.", 5000);
     fetchStatus();
     refreshCouchInfo();
   } catch (e) {
@@ -1844,9 +1847,9 @@ async function refreshCouchInfo() {
     const passEl = $("#couch-admin-pass");
     if (urlEl) urlEl.textContent = info.url || "\u2014";
     if (userEl) userEl.textContent = info.admin_user || "\u2014";
-    if (passEl) {
-      passEl.textContent = info.admin_password || "(reinicie o agente para gerar)";
-      passEl.dataset.secret = info.admin_password || "";
+    if (passEl && !passEl.dataset.secret) {
+      passEl.textContent = "guardada neste computador";
+      passEl.title = info.credential_file ? `Arquivo: ${info.credential_file}` : "";
     }
     if (countEl) {
       const dbs = info.databases || [];

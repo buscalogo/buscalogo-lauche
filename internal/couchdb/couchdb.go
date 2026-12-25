@@ -580,13 +580,13 @@ func (s *Service) Reachable(client *http.Client) bool {
 	return resp.StatusCode == http.StatusOK
 }
 
-// Info retorna status HTTP do CouchDB e lista de databases.
+// Info retorna status HTTP do CouchDB e lista de databases. A senha não sai daqui: a pessoa a
+// encontra no arquivo credential_file ou gera outra.
 func (s *Service) Info() map[string]any {
 	info := map[string]any{
 		"url":             s.BaseURL(),
 		"reachable":       false,
 		"admin_user":      s.cfg.CouchDB.AdminUser,
-		"admin_password":  s.cfg.CouchDB.AdminPassword,
 		"credential_file": s.credentialFilePath(),
 		"config_file":     s.cfg.Path(),
 	}

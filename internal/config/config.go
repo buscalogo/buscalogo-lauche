@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 
@@ -363,6 +364,10 @@ func loadAtPath(p string) (*Config, error) {
 }
 
 func (c *Config) applyDefaults() {
+	// Até a 0.1.33, salvar no painel gravava a máscara no lugar da senha da API.
+	if c.API.Token == Mascara {
+		c.API.Token = ""
+	}
 	if c.API.Listen == "" {
 		c.API.Listen = "127.0.0.1:9970"
 	}
@@ -729,11 +734,19 @@ func (c *Config) Snapshot() Data {
 	return c.snapshotLocked()
 }
 
-// PublicSnapshot é Snapshot sem segredos (ex.: api.token) para respostas HTTP.
+// PublicSnapshot é Snapshot sem segredos (senhas e tokens) para respostas HTTP.
 func (c *Config) PublicSnapshot() Data {
 	d := c.Snapshot()
 	if d.API.Token != "" {
-		d.API.Token = "***"
+		d.API.Token = Mascara
+	}
+	if d.CouchDB.AdminPassword != "" {
+		d.CouchDB.AdminPassword = Mascara
+	}
+	d.Yggdrasil.Peers = MascaraURLs(d.Yggdrasil.Peers)
+	d.P2P.SignalingURLs = MascaraURLs(d.P2P.SignalingURLs)
+	for i := range d.Sites {
+		d.Sites[i].Upstream = MascaraURL(d.Sites[i].Upstream)
 	}
 	return d
 }
@@ -823,7 +836,9 @@ func (c *Config) MergeJSON(in []byte) error {
 	if err := json.Unmarshal(in, &raw); err != nil {
 		return err
 	}
-	base := c.snapshotLocked()
+	base, atual := c.snapshotLocked(), c.snapshotLocked()
+	// O Unmarshal reaproveita a lista que recebe; sem a cópia ele escreveria por cima da atual.
+	base.Yggdrasil.Peers = slices.Clone(base.Yggdrasil.Peers)
 	for key, val := range raw {
 		var err error
 		switch key {
@@ -881,6 +896,7 @@ func (c *Config) MergeJSON(in []byte) error {
 			return fmt.Errorf("campo %s: %w", key, err)
 		}
 	}
+	mantemSegredos(&base, atual)
 	c.Data = base
 	return nil
 }
