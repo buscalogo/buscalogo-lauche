@@ -19,11 +19,20 @@ type Client struct {
 	HTTPClient *http.Client
 }
 
+// semReuso abre uma conexão por pedido. Eles são raros, e uma conexão guardada pode ser de antes
+// de o emissor reiniciar: o pedido seguinte falharia com "connection reset by peer", e o Go não
+// repete um POST sozinho.
+var semReuso = func() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.DisableKeepAlives = true
+	return t
+}()
+
 func (c *Client) http() *http.Client {
 	if c.HTTPClient != nil {
 		return c.HTTPClient
 	}
-	return &http.Client{Timeout: 30 * time.Second}
+	return &http.Client{Timeout: 30 * time.Second, Transport: semReuso}
 }
 
 // FetchRoot downloads rootCA.pem from the registry.
