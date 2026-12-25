@@ -1,6 +1,7 @@
 package ca
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/x509"
 	"encoding/pem"
@@ -56,26 +57,34 @@ func (h *AgentHelper) SetRootCache(pemBytes []byte) error {
 	return WriteRootFile(filepath.Join(dir, RootCertName), pemBytes)
 }
 
-// RootPEM returns cached or on-disk root.
+// RootPEM devolve as raízes em memória ou em disco, já somadas às embutidas.
 func (h *AgentHelper) RootPEM() []byte {
-	h.mu.RLock()
-	if len(h.root) > 0 {
-		out := append([]byte{}, h.root...)
-		h.mu.RUnlock()
-		return out
-	}
-	h.mu.RUnlock()
 	dir, err := paths.Certs()
 	if err != nil {
 		return nil
 	}
-	b, err := os.ReadFile(filepath.Join(dir, RootCertName))
+	return h.loadRootCache(filepath.Join(dir, RootCertName), EmbeddedRootsPEM())
+}
+
+// loadRootCache lê o cache de raízes e, se faltar alguma de base (nó atualizado, ou cache
+// semeado pelo pacote), completa e regrava o arquivo.
+func (h *AgentHelper) loadRootCache(path string, base [][]byte) []byte {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.root) > 0 {
+		return append([]byte{}, h.root...)
+	}
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil
 	}
-	h.mu.Lock()
+	if merged := bundlePEM(mergeRoots(base, b)); len(merged) > 0 && !bytes.Equal(merged, b) {
+		b = merged
+		if err := WriteRootFile(path, b); err != nil && h.Buf != nil {
+			h.Buf.Warnf("ca", "atualizar o cache de raízes: %v", err)
+		}
+	}
 	h.root = append([]byte{}, b...)
-	h.mu.Unlock()
 	return b
 }
 

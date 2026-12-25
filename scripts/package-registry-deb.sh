@@ -63,13 +63,7 @@ if [[ -f "$CFG_SRC" ]]; then
   cp -f "$CFG_SRC" "$STAGE/opt/buscalogo-registry/config.example.yaml"
 fi
 # Certificado público da mesh (nunca a chave — rootCA-key.pem fica fora do GitHub)
-ROOTCA_SRC="$ROOT/internal/ca/certs/rootCA.pem"
-if [[ -f "$ROOTCA_SRC" ]]; then
-  cp -f "$ROOTCA_SRC" "$STAGE/opt/buscalogo-registry/certs/rootCA.pem"
-  chmod 644 "$STAGE/opt/buscalogo-registry/certs/rootCA.pem"
-else
-  echo "aviso: $ROOTCA_SRC ausente — registry .deb sem CA embutida" >&2
-fi
+"$ROOT/scripts/copia-raizes.sh" "$ROOT/internal/ca/certs" "$STAGE/opt/buscalogo-registry/certs"
 cp -f "$PKG_DIR/buscalogo-registry.service" "$STAGE/lib/systemd/system/buscalogo-registry.service"
 ln -sf /opt/buscalogo-registry/buscalogo-registry "$STAGE/usr/local/bin/buscalogo-registry"
 

@@ -81,11 +81,7 @@ test -f "$STAGE/opt/buscalogo/extension/firefox/manifest.json"
 if [[ -f "$ROOT/assets/icons/logo.png" ]]; then
   cp -f "$ROOT/assets/icons/logo.png" "$STAGE/opt/buscalogo/buscalogo-agent.png"
 fi
-ROOTCA_SRC="$ROOT/internal/ca/certs/rootCA.pem"
-if [[ -f "$ROOTCA_SRC" ]]; then
-  cp -f "$ROOTCA_SRC" "$STAGE/opt/buscalogo/certs/rootCA.pem"
-  chmod 644 "$STAGE/opt/buscalogo/certs/rootCA.pem"
-fi
+"$ROOT/scripts/copia-raizes.sh" "$ROOT/internal/ca/certs" "$STAGE/opt/buscalogo/certs"
 
 cp -f "$ROOT/assets/linux/coredns" "$STAGE/opt/buscalogo/data/bin/coredns"
 cp -f "$ROOT/assets/linux/yggdrasil" "$STAGE/opt/buscalogo/data/bin/yggdrasil"

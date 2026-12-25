@@ -1,6 +1,17 @@
 #!/bin/bash
 set -e
 DIR=/opt/buscalogo
+# Uma raiz por arquivo, com os mesmos nomes que o programa usa: buscalogo-root-ca,
+# buscalogo-root-ca-2… ($1 = diretório de âncoras, $2 = extensão).
+instala_raizes() {
+	cp -f "$DIR/certs/rootCA.pem" "$1/buscalogo-root-ca.$2" 2>/dev/null || true
+	n=2
+	while [ -f "$DIR/certs/rootCA-$n.pem" ]; do
+		cp -f "$DIR/certs/rootCA-$n.pem" "$1/buscalogo-root-ca-$n.$2" 2>/dev/null || true
+		n=$((n + 1))
+	done
+}
+
 if [ "$1" = "configure" ]; then
     if command -v setcap >/dev/null 2>&1; then
         setcap cap_net_bind_service=+ep "$DIR/buscalogo-agentd" || true
@@ -33,11 +44,11 @@ if [ "$1" = "configure" ]; then
 	ROOTCA="$DIR/certs/rootCA.pem"
 	if [ -f "$ROOTCA" ]; then
 		if [ -d /usr/local/share/ca-certificates ]; then
-			cp -f "$ROOTCA" /usr/local/share/ca-certificates/buscalogo-root-ca.crt 2>/dev/null || true
+			instala_raizes /usr/local/share/ca-certificates crt
 			update-ca-certificates 2>/dev/null || true
 			echo "BuscaLogo: CA raiz instalada (update-ca-certificates)"
 		elif [ -d /etc/pki/ca-trust/source/anchors ]; then
-			cp -f "$ROOTCA" /etc/pki/ca-trust/source/anchors/buscalogo-root-ca.pem 2>/dev/null || true
+			instala_raizes /etc/pki/ca-trust/source/anchors pem
 			update-ca-trust extract 2>/dev/null || true
 			echo "BuscaLogo: CA raiz instalada (update-ca-trust)"
 		else
