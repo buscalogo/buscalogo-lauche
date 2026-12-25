@@ -42,9 +42,9 @@ build:
 
 # Cliente base "só usar a rede": mesh Ygg + DNS .bl/.lo + rootCA (sem conta/scraper/sites).
 # -tags registry: não embute o CouchDB.
-# Versão própria: o cliente leve sai em ritmo diferente do Agent.
-DNS_CLIENT_VERSION ?= $(shell tr -d ' \n' < packaging/dns/VERSION)
-DNS_LDFLAGS = $(subst version.Version=$(VERSION) ,version.Version=$(DNS_CLIENT_VERSION) ,$(LDFLAGS)) $(DNS_EXTRA_LDFLAGS)
+# Mesma versão do Agent e do Registry: o arquivo VERSION vale para os três programas.
+DNS_CLIENT_VERSION ?= $(VERSION)
+DNS_LDFLAGS = $(LDFLAGS) $(DNS_EXTRA_LDFLAGS)
 build-dns:
 	$(GO) build -trimpath -tags registry -ldflags "$(DNS_LDFLAGS)" -o buscalogo-dns ./cmd/dns
 	@echo ">> buscalogo-dns pronto (rode: ./buscalogo-dns)"

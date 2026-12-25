@@ -2,13 +2,13 @@
 # Publica uma versão do BuscaLogo DNS e a oferece a quem já tem o programa instalado.
 #   ./scripts/release-dns.sh            → só confere e assina, sem publicar
 #   ./scripts/release-dns.sh --publicar → cria o release e depois atualiza o canal
-# Antes: ajuste packaging/dns/VERSION, rode "make dns-windows deb-dns" e teste os dois pacotes.
+# Antes: ajuste VERSION (o mesmo do Agent e do Registry), rode "make dns-windows deb-dns" e teste os dois pacotes.
 # A partir do canal, todos os computadores instalam esta versão sozinhos em algumas horas.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 REPO=buscalogo/buscalogo-lauche
 KEY="${DNS_UPDATE_KEY:-$HOME/.buscalogo-chaves/dns-atualizacao.key}"
-V="$(tr -d ' \n' < packaging/dns/VERSION)"
+V="$(tr -d ' \n' < VERSION)"
 TAG="dns-v$V"
 WIN="dist/BuscaLogoDNS-$V-setup.exe"
 DEB="dist/buscalogo-dns_${V}_amd64.deb"

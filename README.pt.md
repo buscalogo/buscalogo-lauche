@@ -110,7 +110,7 @@ Requer `makensis` (pacote `nsis`), `x86_64-w64-mingw32-windres` e ImageMagick. O
 
 É a versão mais leve: um único `.exe` é o serviço e a bandeja, o DNS roda dentro dele (tag de build `dnslite`, sem CoreDNS) e o painel abre em uma janela do Edge só quando pedido. Não instala junto com o Agent completo. Dados em `C:\ProgramData\BuscaLogo DNS`; log em `data\logs\buscalogo-dns.log`.
 
-**Atualização automática:** o serviço procura o manifesto do release `dns-canal` a cada 6 horas, confere a assinatura Ed25519 e o SHA-256, instala e, se a versão nova não funcionar, volta à anterior (`internal/selfupdate`). A versão fica em `packaging/dns/VERSION` e a publicação é feita por `scripts/release-dns.sh`. A chave privada fica fora do repositório; sem ela, as instalações existentes param de receber atualizações.
+**Atualização automática:** o serviço procura o manifesto do release `dns-canal` a cada 6 horas, confere a assinatura Ed25519 e o SHA-256, instala e, se a versão nova não funcionar, volta à anterior (`internal/selfupdate`). A versão fica em `VERSION` e a publicação é feita por `scripts/release-dns.sh`. A chave privada fica fora do repositório; sem ela, as instalações existentes param de receber atualizações.
 
 **Uso portátil (desenvolvimento), sem instalar:**
 
