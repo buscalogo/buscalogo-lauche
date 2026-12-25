@@ -358,9 +358,10 @@ func (s *Service) Start(ctx context.Context, yggIP string, identity ed25519.Priv
 	s.discLn = discLn
 	s.eng.SetPublisher(s)
 
-	go s.loop(runCtx)
-	go s.serveDiscovery(runCtx)
-	go s.connectBootstrap(runCtx, bootstrap)
+	// Estas rotinas recebem o que usam: o Stop zera os campos do serviço enquanto elas terminam.
+	go s.loop(runCtx, sub, h.ID())
+	go s.serveDiscovery(runCtx, discLn)
+	go s.connectBootstrap(runCtx, h, bootstrap)
 	go s.discoveryLoop(runCtx)
 	go s.beaconLoop(runCtx)
 	go s.listenBeacon(runCtx)
@@ -372,13 +373,13 @@ func (s *Service) Start(ctx context.Context, yggIP string, identity ed25519.Priv
 	return nil
 }
 
-func (s *Service) loop(ctx context.Context) {
+func (s *Service) loop(ctx context.Context, sub *pubsub.Subscription, self peer.ID) {
 	for {
-		msg, err := s.sub.Next(ctx)
+		msg, err := sub.Next(ctx)
 		if err != nil {
 			return
 		}
-		if s.host != nil && msg.ReceivedFrom == s.host.ID() {
+		if msg.ReceivedFrom == self {
 			continue
 		}
 		if err := s.eng.Ingest(msg.GetData()); err != nil && s.buf != nil {
@@ -395,13 +396,13 @@ type helloMsg struct {
 	Role   string   `json:"role,omitempty"`
 }
 
-func (s *Service) serveDiscovery(ctx context.Context) {
+func (s *Service) serveDiscovery(ctx context.Context, ln net.Listener) {
 	go func() {
 		<-ctx.Done()
-		_ = s.discLn.Close()
+		_ = ln.Close()
 	}()
 	for {
-		conn, err := s.discLn.Accept()
+		conn, err := ln.Accept()
 		if err != nil {
 			select {
 			case <-ctx.Done():
@@ -886,7 +887,7 @@ func (s *Service) handleSyncStream(stream network.Stream) {
 	}
 }
 
-func (s *Service) connectBootstrap(ctx context.Context, peers []string) {
+func (s *Service) connectBootstrap(ctx context.Context, h host.Host, peers []string) {
 	for _, raw := range peers {
 		raw = strings.TrimSpace(raw)
 		if raw == "" {
@@ -901,7 +902,7 @@ func (s *Service) connectBootstrap(ctx context.Context, peers []string) {
 			continue
 		}
 		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		err = s.host.Connect(cctx, *info)
+		err = h.Connect(cctx, *info)
 		cancel()
 		if err == nil {
 			_, _ = s.pullSyncCounted(ctx, info.ID)
@@ -928,28 +929,25 @@ func (s *Service) Publish(raw []byte) error {
 }
 
 func (s *Service) Stop() error {
+	// Fecha fora da trava: as rotinas que estão terminando também a usam.
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.cancel != nil {
-		s.cancel()
-		s.cancel = nil
+	cancel, ln, sub, t, h := s.cancel, s.discLn, s.sub, s.t, s.host
+	s.cancel, s.discLn, s.sub, s.t, s.host, s.ps = nil, nil, nil, nil, nil, nil
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
-	if s.discLn != nil {
-		_ = s.discLn.Close()
-		s.discLn = nil
+	if ln != nil {
+		_ = ln.Close()
 	}
-	if s.sub != nil {
-		s.sub.Cancel()
-		s.sub = nil
+	if sub != nil {
+		sub.Cancel()
 	}
-	if s.t != nil {
-		_ = s.t.Close()
-		s.t = nil
+	if t != nil {
+		_ = t.Close()
 	}
-	if s.host != nil {
-		err := s.host.Close()
-		s.host = nil
-		return err
+	if h != nil {
+		return h.Close()
 	}
 	return nil
 }
