@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"buscalogo-agent/internal/guarda"
 	"buscalogo-agent/internal/paths"
 )
 
@@ -124,7 +125,7 @@ func saveUserFile(doc *userDoc) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, raw, 0o600)
+	return guarda.Grava(path, raw)
 }
 
 func findUserFileByUsername(username string) (*userDoc, error) {

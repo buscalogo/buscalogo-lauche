@@ -2,10 +2,14 @@ package account
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"buscalogo-agent/internal/guarda"
 )
 
 // comConta prepara uma pasta temporária com uma conta criada e devolve a chave gravada.
@@ -112,4 +116,161 @@ func TestSubstituirContaGuardaAChaveAnterior(t *testing.T) {
 		t.Errorf("cópias: %v", l)
 	}
 	semSobras(t, chave)
+}
+
+// backupDe exporta a conta de outra pasta, como se viesse de outro computador.
+func backupDe(t *testing.T, nome string) (raw []byte, chave []byte) {
+	t.Helper()
+	t.Setenv("BUSCALOGO_HOME", t.TempDir())
+	s := New(nil, nil)
+	if _, _, err := s.Register(nome, "secret12", false); err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.ExportBackup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = json.Marshal(b)
+	return raw, []byte(b.PrivateKey)
+}
+
+// muda devolve o backup com um campo trocado; "user.x" mexe dentro de user, nil apaga.
+func muda(t *testing.T, raw []byte, campo string, v any) []byte {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	alvo := m
+	if sub, ok := strings.CutPrefix(campo, "user."); ok {
+		alvo, campo = m["user"].(map[string]any), sub
+	}
+	if alvo[campo] = v; v == nil {
+		delete(alvo, campo)
+	}
+	out, _ := json.Marshal(m)
+	return out
+}
+
+func TestRestaurarSoTrocaDepoisDeConferirTudo(t *testing.T) {
+	bom, _ := backupDe(t, "maria")
+	_, outra := backupDe(t, "joana")
+	misturada := append(append([]byte{}, outra[:64]...), bytes.Repeat([]byte("0"), 64)...)
+	s, chave, antes := comConta(t)
+	for nome, c := range map[string]struct {
+		raw   []byte
+		senha string
+	}{
+		"senha longa demais":       {bom, strings.Repeat("a", 73)},
+		"senha longa com acentos":  {bom, strings.Repeat("ã", 37)},
+		"senha curta":              {bom, "abc"},
+		"sem chave":                {muda(t, bom, "privateKey", nil), "secret12"},
+		"sem chave, formato 1.0":   {muda(t, muda(t, bom, "privateKey", nil), "user.publicKey", nil), "secret12"},
+		"chave cortada":            {muda(t, bom, "privateKey", "abcd"), "secret12"},
+		"chave que não se confere": {muda(t, bom, "privateKey", string(misturada)), "secret12"},
+		"chave de outra conta":     {muda(t, bom, "privateKey", string(outra)), "secret12"},
+		"usuário fora da pasta":    {muda(t, bom, "user.id", "../../fora"), "secret12"},
+		"arquivo que não é backup": {[]byte(`[]`), "secret12"},
+	} {
+		if _, _, err := s.ImportBackup(c.raw, c.senha); err == nil {
+			t.Errorf("%s: aceitou", nome)
+		}
+		if !bytes.Equal(antes, le(t, chave)) {
+			t.Fatalf("%s: a chave atual foi perdida", nome)
+		}
+		if u := s.Current(); u == nil || u.Username != "akira" {
+			t.Errorf("%s: mexeu na sessão", nome)
+		}
+		if l := separadas(t, chave); len(l) != 0 {
+			t.Errorf("%s: deixou cópia sem ter trocado: %v", nome, l)
+		}
+		semSobras(t, chave)
+	}
+	if _, _, err := New(nil, nil).Login("akira", "secret12"); err != nil {
+		t.Errorf("a conta de antes não entra mais: %v", err)
+	}
+}
+
+func TestRestaurarGuardaAChaveAnterior(t *testing.T) {
+	bom, nova := backupDe(t, "maria")
+	s, chave, antes := comConta(t)
+	if u, _, err := s.ImportBackup(bom, "outrasenha"); err != nil || u.Username != "maria" {
+		t.Fatal(u, err)
+	}
+	if !bytes.Equal(nova, le(t, chave)) {
+		t.Fatal("a chave do backup não entrou")
+	}
+	if l := separadas(t, chave); len(l) != 1 || !bytes.Equal(antes, le(t, l[0])) {
+		t.Fatalf("chave anterior: %v", l)
+	}
+	// Restaurar de novo o mesmo backup não troca a chave: não há o que guardar.
+	if _, _, err := s.ImportBackup(bom, "outrasenha2"); err != nil {
+		t.Fatal(err)
+	}
+	if l := separadas(t, chave); len(l) != 1 {
+		t.Errorf("cópias à toa: %v", l)
+	}
+	if _, _, err := New(nil, nil).Login("maria", "outrasenha2"); err != nil {
+		t.Error(err)
+	}
+}
+
+// Se a gravação falhar no meio, o computador fica como estava.
+func TestRestaurarComFalhaDeGravacao(t *testing.T) {
+	bom, _ := backupDe(t, "maria")
+	var b Backup
+	if err := json.Unmarshal(bom, &b); err != nil {
+		t.Fatal(err)
+	}
+	s, chave, antes := comConta(t)
+	cadastro := filepath.Join(filepath.Dir(chave), "users", "user_"+b.User.ID+".json")
+	confere := func(quando string) {
+		t.Helper()
+		if !bytes.Equal(antes, le(t, chave)) {
+			t.Fatalf("%s: a chave atual foi perdida", quando)
+		}
+		if l := separadas(t, chave); len(l) != 0 {
+			t.Errorf("%s: %v", quando, l)
+		}
+		semSobras(t, chave)
+	}
+
+	// O cadastro não grava: no lugar dele há uma pasta.
+	if err := os.MkdirAll(filepath.Join(cadastro, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.ImportBackup(bom, "secret12"); err == nil {
+		t.Fatal("não avisou a falha do cadastro")
+	}
+	confere("cadastro")
+	if err := os.RemoveAll(cadastro); err != nil {
+		t.Fatal(err)
+	}
+
+	// A chave não troca de lugar: o cadastro novo é desfeito.
+	real := trocaChave
+	trocaChave = func(*guarda.Novo) error { return errors.New("disco com defeito") }
+	defer func() { trocaChave = real }()
+	if _, _, err := s.ImportBackup(bom, "secret12"); err == nil {
+		t.Fatal("não avisou a falha da chave")
+	}
+	confere("chave")
+	if _, err := os.Stat(cadastro); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("o cadastro novo ficou: %v", err)
+	}
+}
+
+// O formato 1.0, do servidor de scraping antigo, nunca teve chave: só serve em computador sem conta.
+func TestRestaurarFormatoAntigoEmComputadorVazio(t *testing.T) {
+	bom, _ := backupDe(t, "maria")
+	velho := muda(t, muda(t, bom, "privateKey", nil), "user.publicKey", nil)
+	t.Setenv("BUSCALOGO_HOME", t.TempDir())
+	if _, _, err := New(nil, nil).ImportBackup(velho, "secret12"); err != nil {
+		t.Fatal(err)
+	}
+	// Um backup que diz qual era a chave, mas veio sem ela, não pode virar uma chave nova.
+	t.Setenv("BUSCALOGO_HOME", t.TempDir())
+	if _, _, err := New(nil, nil).ImportBackup(muda(t, bom, "privateKey", nil), "secret12"); err == nil {
+		t.Error("criou outra chave no lugar da que faltava")
+	}
 }
