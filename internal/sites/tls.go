@@ -175,7 +175,7 @@ func (m *Manager) ensureTLSMaterial() (certFile, keyFile string, err error) {
 			domains := m.tlsDomains()
 			err = issuer.EnsureLeaf(domains, dir)
 			if errors.Is(err, ca.ErrCertificadoAtualValido) {
-				// A Administração não atendeu: o autoassinado sobrescreveria um certificado bom.
+				// Emissor fora do ar ou conta sem sessão: o autoassinado sobrescreveria um certificado bom.
 				m.buf.Warnf("sites", "CA issue falhou (%v) — mantendo o certificado atual", err)
 			} else if err != nil {
 				m.buf.Warnf("sites", "CA issue falhou (%v) — fallback self_signed", err)

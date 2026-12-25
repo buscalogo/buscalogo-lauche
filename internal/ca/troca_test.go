@@ -1,6 +1,7 @@
 package ca
 
 import (
+	"crypto/ed25519"
 	"crypto/tls"
 	"errors"
 	"net/http"
@@ -183,5 +184,39 @@ func TestRecusaCadeiaDaRaizQueNaoEAPreferida(t *testing.T) {
 	}
 	if _, err := tls.LoadX509KeyPair(filepath.Join(dir, ChainName), filepath.Join(dir, LeafKeyName)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Conta sem sessão na partida: o certificado que ainda vale não pode dar lugar a um autoassinado.
+// É o erro que diz isso a quem chama, nos dois fluxos.
+func TestContaSemSessaoMantemCertificadoValido(t *testing.T) {
+	raiz := raizDeTeste(t)
+	raizes := [][]byte{raiz.PEM}
+	semSessao := map[string]func(h *AgentHelper){
+		"nenhum domínio da conta": func(h *AgentHelper) { h.FilterDomains = func([]string) []string { return nil } },
+		"sem chave de conta": func(h *AgentHelper) {
+			h.SignKey = func() (ed25519.PrivateKey, error) { return nil, errors.New("faça login") }
+		},
+	}
+	for fluxo, urls := range map[string][]string{"com regras": {foraDoAr()}, "sem regras": nil} {
+		for nome, desloga := range semSessao {
+			t.Run(fluxo+", "+nome, func(t *testing.T) {
+				h := helperDeTeste(t)
+				h.PolicyCA = func() []string { return urls }
+				desloga(h)
+				dir := t.TempDir()
+				gravaCadeia(t, dir, raiz, time.Hour, "loja.bl") // já na janela de renovação
+				antes := arquivos(t, dir)
+				if err := h.ensureLeaf([]string{"loja.bl"}, dir, raizes); !errors.Is(err, ErrCertificadoAtualValido) {
+					t.Errorf("err=%v", err)
+				}
+				mesmosArquivos(t, antes, arquivos(t, dir))
+
+				// Sem nada que sirva no disco, o erro não promete um certificado.
+				if err := h.ensureLeaf([]string{"loja.bl"}, t.TempDir(), raizes); err == nil || errors.Is(err, ErrCertificadoAtualValido) {
+					t.Errorf("sem certificado: err=%v", err)
+				}
+			})
+		}
 	}
 }

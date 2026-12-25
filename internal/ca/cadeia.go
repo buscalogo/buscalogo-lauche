@@ -20,7 +20,7 @@ import (
 // ele, a cadeia (site + chave de emissão) tem de chegar a uma raiz confiável e o certificado
 // preso a uma raiz que não é a preferida (a última) é renovado.
 
-// ErrCertificadoAtualValido acompanha a falha de um pedido à Administração quando o certificado
+// ErrCertificadoAtualValido acompanha a falha de um pedido de certificado quando o certificado
 // em disco ainda serve: quem chama deve continuar com ele.
 var ErrCertificadoAtualValido = errors.New("o certificado atual continua valendo")
 
@@ -187,11 +187,7 @@ func (h *AgentHelper) ensureLeafFromPolicy(urls, domains []string, certDir strin
 	if !force && diskOK(certDir, roots[len(roots)-1:], domains, time.Now().Add(renewBefore)) {
 		return nil
 	}
-	err := h.requestFromPolicy(urls, domains, certDir, roots)
-	if err != nil && diskOK(certDir, roots, nil, time.Now()) {
-		return fmt.Errorf("%w: %w", ErrCertificadoAtualValido, err)
-	}
-	return err
+	return h.requestFromPolicy(urls, domains, certDir, roots)
 }
 
 // requestFromPolicy tenta os endereços da Administração na ordem; só grava o que conferir.

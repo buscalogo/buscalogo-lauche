@@ -139,7 +139,7 @@ func (h *AgentHelper) forceEnsureLeaf(domains []string, certDir string, base [][
 	defer h.leafMu.Unlock()
 	// Com endereço nas regras, nada sai do lugar antes de a resposta ser conferida.
 	if urls := h.policyURLs(); len(urls) > 0 {
-		return h.ensure(urls, domains, certDir, base, true)
+		return h.seAindaVale(h.ensure(urls, domains, certDir, base, true), certDir, base)
 	}
 	// Se nenhum emissor responder, o certificado atual volta: perder todos os sites por causa de
 	// um pedido que falhou seria pior que ficar sem o nome novo.
@@ -160,7 +160,7 @@ func (h *AgentHelper) forceEnsureLeaf(domains []string, certDir string, base [][
 			_ = os.Remove(p + ".antes")
 		}
 	}
-	return err
+	return h.seAindaVale(err, certDir, base)
 }
 
 // EnsureLeaf issues (or reuses) a leaf cert covering domains into certDir.
@@ -173,7 +173,17 @@ func (h *AgentHelper) EnsureLeaf(domains []string, certDir string) error {
 func (h *AgentHelper) ensureLeaf(domains []string, certDir string, base [][]byte) error {
 	h.leafMu.Lock()
 	defer h.leafMu.Unlock()
-	return h.ensure(h.policyURLs(), domains, certDir, base, false)
+	return h.seAindaVale(h.ensure(h.policyURLs(), domains, certDir, base, false), certDir, base)
+}
+
+// seAindaVale marca o erro com ErrCertificadoAtualValido quando o certificado em disco serve,
+// qualquer que seja o motivo da falha (emissor fora do ar, conta sem sessão…): sem isso, o
+// servidor de sites o trocaria por um autoassinado.
+func (h *AgentHelper) seAindaVale(err error, certDir string, base [][]byte) error {
+	if err != nil && diskOK(certDir, h.trustedRoots(base), nil, time.Now()) {
+		return fmt.Errorf("%w: %w", ErrCertificadoAtualValido, err)
+	}
+	return err
 }
 
 // ensure segue o fluxo das regras quando há urls, e a descoberta de emissores quando não há.
