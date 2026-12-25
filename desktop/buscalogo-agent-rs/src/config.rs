@@ -35,12 +35,20 @@ pub struct Config {
     pub appearance: Appearance,
     /// Ao fechar a janela, continuar na bandeja.
     pub close_to_tray: bool,
+    /// Chave pública da conta cuja cópia de segurança a pessoa disse ter
+    /// guardado.
+    pub backup_kept: String,
     pub window: WindowState,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { appearance: Appearance::Sistema, close_to_tray: true, window: WindowState::default() }
+        Self {
+            appearance: Appearance::Sistema,
+            close_to_tray: true,
+            backup_kept: String::new(),
+            window: WindowState::default(),
+        }
     }
 }
 

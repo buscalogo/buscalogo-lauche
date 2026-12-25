@@ -9,5 +9,7 @@ pub mod desktop;
 pub mod domains;
 pub mod identity;
 pub mod memory;
+pub mod render;
+pub mod secret;
 pub mod service;
 pub mod ui;

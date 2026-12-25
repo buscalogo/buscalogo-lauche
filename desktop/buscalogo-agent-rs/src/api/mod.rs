@@ -13,10 +13,11 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use ureq::Agent;
 use ureq::http::{Response, Uri};
+use zeroize::Zeroizing;
 
 use models::{
-    Account, Availability, Certificate, DomainRecord, LookupReply, Mesh, MeshReply, RegisterReply,
-    RegistryList, SiteEntry, SiteList, Status, Update,
+    Account, AccountReply, Availability, Certificate, DomainRecord, LookupReply, Mesh, MeshReply,
+    RegisterReply, RegistryList, SiteEntry, SiteList, Status, Update,
 };
 
 /// Consultas respondidas pelo próprio computador.
@@ -57,7 +58,7 @@ impl fmt::Display for ApiError {
             Self::Unexpected => {
                 "A resposta não foi a esperada. Veja se o BuscaLogo Agent deste computador está atualizado."
             }
-            Self::LoginRequired => "Entre na sua conta no painel completo e tente de novo.",
+            Self::LoginRequired => "Entre em Minha conta e tente de novo.",
             Self::Changed => "Este domínio mudou em outro lugar. Confira e salve de novo.",
         })
     }
@@ -74,12 +75,22 @@ impl From<ureq::Error> for ApiError {
     }
 }
 
+use crate::secret::{Backup, Password};
+
 type Result<T> = std::result::Result<T, ApiError>;
 
 /// Traduz a explicação do Agent. O que tiver cara de mensagem técnica vira
 /// uma frase genérica; o original vai para o terminal.
 fn explain(code: u16, raw: &str) -> ApiError {
-    const KNOWN: [(&str, &str); 9] = [
+    const KNOWN: [(&str, &str); 14] = [
+        ("usuário ou senha inválidos", "O usuário ou a senha não conferem."),
+        (
+            "não corresponde à conta",
+            "A chave guardada neste computador é de outra conta. Recupere a sua com a cópia de segurança.",
+        ),
+        ("username já está em uso", "Esse nome de usuário já existe neste computador."),
+        ("backup inválido", "Esse arquivo não é uma cópia de segurança do BuscaLogo Agent."),
+        ("privateKey inválida", "Esse arquivo está danificado. Tente outra cópia."),
         ("já registrado", "Esse nome já tem dono."),
         ("não é o dono", "Esse domínio não é seu."),
         ("rate limit", "Você já registrou muitos nomes na última hora. Espere um pouco e tente de novo."),
@@ -87,7 +98,7 @@ fn explain(code: u16, raw: &str) -> ApiError {
         ("domínio inválido", "Use só letras sem acento, números e hífen."),
         ("não registrado", "Esse domínio não está registrado."),
         ("sem autorização do emissor", "O registro de domínios não autorizou esse nome."),
-        ("conta indisponível", "Este programa não registra domínios."),
+        ("conta indisponível", "As contas não estão disponíveis neste programa."),
         ("registry desabilitado", "O registro de domínios está desligado neste computador."),
     ];
     const TECHNICAL: [&str; 14] =
@@ -96,11 +107,12 @@ fn explain(code: u16, raw: &str) -> ApiError {
     if raw.contains("nonce inválido") {
         return ApiError::Changed;
     }
-    if code == 401 || raw.contains("faça login") {
-        return ApiError::LoginRequired;
-    }
+    // Antes do 401, que também é a resposta a uma senha errada.
     if let Some((_, text)) = KNOWN.iter().find(|(part, _)| raw.contains(part)) {
         return ApiError::Refused((*text).to_owned());
+    }
+    if code == 401 || raw.contains("faça login") {
+        return ApiError::LoginRequired;
     }
     if raw.is_empty() || raw.chars().count() > 200 || TECHNICAL.iter().any(|t| raw.contains(t)) {
         eprintln!("API local: erro {code}: {raw}");
@@ -186,14 +198,17 @@ impl Client {
 
     fn read<T: DeserializeOwned>(mut response: Response<ureq::Body>) -> Result<T> {
         let code = response.status().as_u16();
-        let body = response.body_mut().with_config().limit(MAX_BODY).read_to_vec()?;
+        // O estado geral traz senhas internas do Agent: a resposta bruta é
+        // apagada da memória e nunca vai para o log.
+        let body = Zeroizing::new(response.body_mut().with_config().limit(MAX_BODY).read_to_vec()?);
         if !(200..300).contains(&code) {
             let error = serde_json::from_slice::<Value>(&body).ok();
             let text = error.as_ref().and_then(|v| v["error"].as_str()).unwrap_or_default();
             return Err(explain(code, text));
         }
         serde_json::from_slice(&body).map_err(|e| {
-            eprintln!("API local: resposta ilegível: {e}");
+            // O texto do erro poderia citar um valor da resposta.
+            eprintln!("API local: resposta ilegível ({:?}, coluna {})", e.classify(), e.column());
             ApiError::Unexpected
         })
     }
@@ -215,6 +230,13 @@ impl Client {
             request = request.header("Cookie", format!("{SESSION_COOKIE}={token}"));
         }
         Self::read(request.config().timeout_global(Some(timeout)).build().send_json(body)?)
+    }
+
+    /// Envia uma senha: o corpo é apagado da memória depois.
+    fn post_secret(&self, path: &str, body: &Zeroizing<Vec<u8>>) -> Result<Account> {
+        let request = self.agent.post(format!("{}{path}", self.base)).content_type("application/json");
+        let request = request.config().timeout_global(Some(SLOW)).build();
+        Self::read::<AccountReply>(request.send(&body[..])?).map(|r| r.me)
     }
 
     // ----------------------------------------------------------- consultas
@@ -269,6 +291,53 @@ impl Client {
     pub fn lookup(&self, domain: &str) -> Result<Availability> {
         let path = format!("/api/dominios/consulta?nome={}", encode(domain));
         self.get::<LookupReply>(&path, SLOW).map(|r| r.situacao)
+    }
+
+    // --------------------------------------------------------------- conta
+
+    /// Cria a conta deste computador e entra nela.
+    ///
+    /// O Agent grava a chave nova por cima da que existir, e os domínios da
+    /// conta antiga ficariam sem dono: com uma conta aqui, nada é enviado.
+    pub fn create_account(&self, username: &str, password: &Password) -> Result<Account> {
+        let now = self.account()?;
+        if now.account_disabled {
+            return Err(ApiError::Refused("As contas não estão disponíveis neste programa.".into()));
+        }
+        if now.has_account || now.logged_in {
+            return Err(ApiError::Refused("Este computador já tem uma conta. Entre nela.".into()));
+        }
+        self.post_secret("/api/account/register", &credentials(username, password))
+    }
+
+    pub fn sign_in(&self, username: &str, password: &Password) -> Result<Account> {
+        self.post_secret("/api/account/login", &credentials(username, password))
+    }
+
+    pub fn sign_out(&self) -> Result<Account> {
+        let Identity { mut account, session } = self.identity()?;
+        self.post::<Value>("/api/account/logout", &json!({}), session.as_ref(), QUICK)?;
+        account.logged_in = false;
+        account.user = Default::default();
+        Ok(account)
+    }
+
+    /// Recupera a conta da cópia de segurança, com uma senha nova. `replace`:
+    /// a pessoa aceitou trocar a conta que já está neste computador.
+    pub fn restore(&self, backup: &Backup, password: &Password, replace: bool) -> Result<Account> {
+        if let Some(problem) = password.problem() {
+            return Err(ApiError::Refused(problem.into()));
+        }
+        if self.account()?.has_account && !replace {
+            return Err(ApiError::Refused("Confirme a troca da conta deste computador.".into()));
+        }
+        let mut body = Zeroizing::new(Vec::with_capacity(backup.json().len() + 1024));
+        body.extend_from_slice(b"{\"backup\":");
+        body.extend_from_slice(backup.json());
+        body.extend_from_slice(b",\"password\":");
+        write_json(&mut body, password.get());
+        body.push(b'}');
+        self.post_secret("/api/account/import", &body)
     }
 
     // ------------------------------------------------------------ mudanças
@@ -328,6 +397,22 @@ impl Client {
         let request = self.agent.delete(format!("{}/api/sites/{}", self.base, encode(host)));
         Self::read::<Value>(request.config().timeout_global(Some(SLOW)).build().call()?).map(drop)
     }
+}
+
+fn credentials(username: &str, password: &Password) -> Zeroizing<Vec<u8>> {
+    // Com folga: ao crescer, o vetor deixaria cópias da senha para trás.
+    let mut body = Zeroizing::new(Vec::with_capacity(username.len() * 6 + 1024));
+    body.extend_from_slice(b"{\"username\":");
+    write_json(&mut body, username);
+    body.extend_from_slice(b",\"password\":");
+    write_json(&mut body, password.get());
+    body.push(b'}');
+    body
+}
+
+fn write_json(body: &mut Vec<u8>, text: &str) {
+    // Escrever um texto em um vetor não falha.
+    let _ = serde_json::to_writer(body, text);
 }
 
 /// O registro pertence à conta? A conta guarda a chave em hexadecimal, e o

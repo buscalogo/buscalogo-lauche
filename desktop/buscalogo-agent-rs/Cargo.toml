@@ -7,7 +7,7 @@ description = "Janela nativa do BuscaLogo Agent"
 publish = false
 
 [dependencies]
-# Interface. Renderizador glow (OpenGL): menos memória que o wgpu.
+# Interface. OpenGL (glow) no Linux; no Windows, DirectX 12 (ver src/render.rs).
 egui = { version = "0.38", default-features = false }
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "glow", "links", "wayland", "x11"] }
 
@@ -26,6 +26,11 @@ fastframe-ui = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 ureq = { version = "3.6", default-features = false, features = ["json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Apaga senhas e chaves da memória.
+zeroize = "1"
+
+# Escolher o arquivo da cópia de segurança.
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 
 # Só o mascote, que é PNG.
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -33,6 +38,12 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # No Linux, claro ou escuro vem do portal do ambiente; o winit não informa.
 [target.'cfg(target_os = "linux")'.dependencies]
 fastframe-desktop = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
+
+[target.'cfg(windows)'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["wgpu_no_default_features"] }
+raw-window-handle = "0.6"
+wgpu = { version = "30", default-features = false, features = ["dx12", "parking_lot", "std", "wgsl"] }
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 # Testes que clicam na interface pela árvore de acessibilidade, sem janela.

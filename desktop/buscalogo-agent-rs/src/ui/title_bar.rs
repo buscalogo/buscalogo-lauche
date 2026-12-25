@@ -12,8 +12,8 @@ use super::widgets::text_line;
 use crate::identity::APP_NAME;
 
 const HEIGHT: f32 = 36.0;
-/// Raio dos cantos da janela.
-const CORNER: u8 = 12;
+/// Raio dos cantos da janela. No Windows quem os arredonda é o sistema.
+const CORNER: u8 = if cfg!(windows) { 0 } else { 12 };
 const BUTTON: f32 = 20.0;
 const STEP: f32 = 28.0;
 const EDGE: f32 = 10.0;

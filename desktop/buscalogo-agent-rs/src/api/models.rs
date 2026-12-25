@@ -148,6 +148,12 @@ pub struct Account {
     pub user: User,
 }
 
+/// Resposta de criar, entrar e recuperar.
+#[derive(Deserialize)]
+pub(super) struct AccountReply {
+    pub me: Account,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct User {

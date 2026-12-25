@@ -7,7 +7,7 @@ use std::sync::mpsc::channel;
 use buscalogo_agent_ui::api::{Client, normalize_base};
 use buscalogo_agent_ui::identity::{API_ENV, APP_ID, DEFAULT_API};
 use buscalogo_agent_ui::service::{Event, Service};
-use buscalogo_agent_ui::{config, desktop, memory, ui};
+use buscalogo_agent_ui::{config, desktop, memory, render, ui};
 use fastframe_instance::{Claim, Slot};
 use fastframe_shell::{Shell, Waker};
 
@@ -44,7 +44,11 @@ fn main() -> ExitCode {
     match run(base) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("Não foi possível abrir o app: {e}");
+            eprintln!("{e}");
+            render::alert(
+                "Não foi possível abrir a janela do BuscaLogo Agent. \
+                 Reinicie o computador e, se continuar, atualize o driver de vídeo.",
+            );
             ExitCode::FAILURE
         }
     }
@@ -82,12 +86,10 @@ fn run(base: String) -> Result<(), eframe::Error> {
     let app = ui::App::new(ui::Parts { store, config, service, events, desktop });
 
     Shell::new(app, &waker).run(|lease| {
-        let options = eframe::NativeOptions {
-            viewport: lease.peek(ui::App::viewport),
-            renderer: eframe::Renderer::Glow,
-            ..Default::default()
-        };
+        let options = render::options(lease.peek(ui::App::viewport), lease.peek(ui::App::first_time));
         let window = move |cc: &eframe::CreationContext<'_>| {
+            #[cfg(windows)]
+            render::round_corners(cc);
             let app = lease.take(&cc.egui_ctx);
             Ok(Box::new(ui::Window::new(&cc.egui_ctx, app)) as Box<dyn eframe::App>)
         };

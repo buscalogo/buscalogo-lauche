@@ -28,7 +28,10 @@ pub struct Pedido {
 pub struct Estado {
     pub conectado: bool,
     pub dns: bool,
+    /// Há alguém na conta?
     pub conta: bool,
+    /// A conta deste computador: usuário e senha.
+    pub cadastro: Option<(String, String)>,
     pub cliente_leve: bool,
     pub atualizacao: bool,
     /// Responde este erro (código e corpo) às rotas que começam com o texto.
@@ -66,6 +69,7 @@ impl Servidor {
             conectado: true,
             dns: true,
             conta: true,
+            cadastro: Some(("ana".into(), "senha-da-ana".into())),
             cliente_leve: false,
             atualizacao: false,
             falhas: Vec::new(),
@@ -149,6 +153,15 @@ fn erro(codigo: u16, texto: &str) -> (u16, Value) {
     (codigo, json!({ "error": texto }))
 }
 
+fn conta(e: &Estado) -> Value {
+    let nome = e.cadastro.as_ref().map(|c| c.0.as_str()).unwrap_or_default();
+    let usuario = json!({ "username": nome, "displayName": nome, "publicKey": "4d616e" });
+    json!({
+        "ok": true, "has_account": e.cadastro.is_some(), "logged_in": e.conta,
+        "user": if e.conta { usuario } else { Value::Null },
+    })
+}
+
 fn responder(e: &mut Estado, p: &Pedido) -> (u16, Value) {
     let servico = |ligado| json!({ "state": if ligado { "running" } else { "stopped" }, "pid": 10 });
     let assinado = p.cookie == format!("bl_account_session={SESSAO}") && e.conta;
@@ -180,12 +193,27 @@ fn responder(e: &mut Estado, p: &Pedido) -> (u16, Value) {
         ("GET", "/api/account/me") if e.cliente_leve => {
             (200, json!({ "ok": true, "account_disabled": true }))
         }
-        ("GET", "/api/account/me") => {
-            let usuario = json!({ "username": "ana", "displayName": "Ana", "publicKey": "4d616e" });
-            (
-                200,
-                json!({ "ok": true, "has_account": true, "logged_in": e.conta, "user": if e.conta { usuario } else { Value::Null } }),
-            )
+        ("GET", "/api/account/me") => (200, conta(e)),
+        ("POST", "/api/account/logout") => {
+            e.conta = false;
+            (200, json!({ "ok": true }))
+        }
+        ("POST", "/api/account/register" | "/api/account/login" | "/api/account/import") => {
+            let texto = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+            let (usuario, senha) = (texto(&p.corpo["username"]), texto(&p.corpo["password"]));
+            if caminho.ends_with("login") {
+                match &e.cadastro {
+                    Some((u, s)) if *u == usuario && *s == senha => {}
+                    _ => return erro(401, "usuário ou senha inválidos"),
+                }
+            } else if caminho.ends_with("import") {
+                e.cadastro = Some((texto(&p.corpo["backup"]["user"]["username"]), senha));
+            } else {
+                // Como o de verdade: aceita e troca a chave de quem já estava.
+                e.cadastro = Some((usuario, senha));
+            }
+            e.conta = true;
+            (200, json!({ "ok": true, "me": conta(e) }))
         }
         ("GET", "/api/update/status") => {
             let nova = if e.atualizacao { "0.1.31" } else { "0.1.30" };

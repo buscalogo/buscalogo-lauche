@@ -10,6 +10,7 @@ use std::time::Duration;
 use buscalogo_agent_ui::api::models::Availability;
 use buscalogo_agent_ui::api::{ApiError, Client};
 use buscalogo_agent_ui::domains::Choice;
+use buscalogo_agent_ui::secret::Backup;
 use buscalogo_agent_ui::service::{Event, Service};
 use serde_json::json;
 use servidor::{ENDERECO, SESSAO, Servidor, dominio};
@@ -178,4 +179,90 @@ fn confere_se_o_programa_responde() {
     let porta = programa.local_addr().unwrap().port();
     servico.scan(vec![porta]);
     assert!(matches!(espera(&rx), Event::Scanned(p) if p == [porta]));
+}
+
+/// O `/api/status` do Agent traz a senha do banco interno.
+#[test]
+fn a_senha_interna_do_agent_e_descartada() {
+    let s = Servidor::novo();
+    let c = cliente(&s);
+    // A resposta simulada traz mesmo a senha.
+    let bruto = {
+        use std::io::{Read, Write};
+        let mut t = std::net::TcpStream::connect(s.url.trim_start_matches("http://")).unwrap();
+        t.write_all(b"GET /api/status HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        let mut texto = String::new();
+        t.read_to_string(&mut texto).unwrap();
+        texto
+    };
+    assert!(bruto.contains("nao-deve-ser-lida"));
+    assert!(!format!("{:?}", c.status().unwrap()).contains("nao-deve-ser-lida"));
+
+    let (servico, rx) = servico(&s.url);
+    servico.overview();
+    assert!(!format!("{:?}", espera(&rx)).contains("nao-deve-ser-lida"));
+    servico.portfolio();
+    assert!(!format!("{:?}", espera(&rx)).contains("nao-deve-ser-lida"));
+
+    // Nem em um erro de leitura, com o campo fora do formato esperado.
+    let torto = r#"{"version":"1","config":{"couchdb":"nao-deve-ser-lida"}}"#;
+    s.estado().falhas.push(("/api/status", 200, torto.into()));
+    let erro = c.status().unwrap_err();
+    assert_eq!(erro, ApiError::Unexpected);
+    assert!(!format!("{erro:?} {erro}").contains("nao-deve-ser-lida"));
+}
+
+fn copia(usuario: &str) -> Backup {
+    let chave = "ab".repeat(64);
+    let texto = format!(
+        r#"{{"exportVersion":"2.0","user":{{"id":"7","username":"{usuario}"}},"privateKey":"{chave}"}}"#
+    );
+    Backup::parse(texto.into_bytes().into()).unwrap()
+}
+
+#[test]
+fn cria_entra_e_sai_da_conta() {
+    let s = Servidor::novo();
+    (s.estado().conta, s.estado().cadastro) = (false, None);
+    let c = cliente(&s);
+    let conta = c.create_account("bia", &"senha \"da\" bia".into()).unwrap();
+    assert!(conta.logged_in && conta.user.username == "bia");
+    assert_eq!(s.mudancas()[0].corpo, json!({ "username": "bia", "password": "senha \"da\" bia" }));
+
+    let conta = c.sign_out().unwrap();
+    assert!(!conta.logged_in && conta.has_account && conta.user.username.is_empty());
+    // Com a API aberta para a rede, o Agent só aceita sair com a sessão.
+    assert_eq!(s.mudancas()[1].cookie, format!("bl_account_session={SESSAO}"));
+
+    let erro = c.sign_in("bia", &"errada".into()).unwrap_err();
+    assert_eq!(erro.to_string(), "O usuário ou a senha não conferem.");
+    assert!(c.sign_in("bia", &"senha \"da\" bia".into()).unwrap().logged_in);
+}
+
+/// O Agent trocaria a chave de quem já tem conta, e os domínios se perderiam.
+#[test]
+fn nao_cria_conta_por_cima_de_outra() {
+    let s = Servidor::novo();
+    for aberta in [true, false] {
+        s.estado().conta = aberta;
+        let erro = cliente(&s).create_account("bia", &"senha-da-bia".into()).unwrap_err();
+        assert_eq!(erro.to_string(), "Este computador já tem uma conta. Entre nela.");
+    }
+    assert!(s.mudancas().is_empty());
+}
+
+#[test]
+fn recupera_a_conta_pela_copia() {
+    let s = Servidor::novo();
+    s.estado().conta = false;
+    let c = cliente(&s);
+    assert!(c.restore(&copia("bia"), &"senha-nova".into(), false).is_err(), "falta confirmar a troca");
+    // O Agent trocaria a chave antes de recusar uma senha comprida.
+    assert!(c.restore(&copia("bia"), &"x".repeat(73).as_str().into(), true).is_err());
+    assert!(s.mudancas().is_empty());
+
+    let conta = c.restore(&copia("bia"), &"senha-nova".into(), true).unwrap();
+    assert_eq!(conta.user.username, "bia");
+    let corpo = &s.mudancas()[0].corpo;
+    assert_eq!((&corpo["password"], &corpo["backup"]["user"]["id"]), (&json!("senha-nova"), &json!("7")));
 }

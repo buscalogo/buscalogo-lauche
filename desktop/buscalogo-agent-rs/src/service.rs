@@ -3,6 +3,7 @@
 //! A interface pede e segue em frente; as respostas chegam como [`Event`].
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
@@ -10,6 +11,7 @@ use std::time::Duration;
 use crate::api::models::{Account, Availability, Mesh, Status, Update};
 use crate::api::{ApiError, Client};
 use crate::domains::{Portfolio, Sources, Step, answers};
+use crate::secret::{Backup, Password};
 
 /// Quanto esperar um programa responder.
 const PROBE: Duration = Duration::from_secs(4);
@@ -41,12 +43,27 @@ pub enum Event {
         name: String,
         result: Result<(), ApiError>,
     },
+    /// A conta depois de criar, entrar, sair ou recuperar.
+    Account {
+        change: AccountChange,
+        result: Result<Account, ApiError>,
+    },
+    /// O arquivo escolhido, já conferido; `None` se a pessoa desistiu.
+    BackupChosen(Option<Result<Backup, &'static str>>),
     /// Fim de uma mudança; o texto já está pronto para a tela.
     Saved(Result<String, String>),
     /// Quais destinos responderam.
     Probed(HashMap<String, bool>),
     /// Portas comuns em que há um programa.
     Scanned(Vec<u16>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountChange {
+    Created,
+    SignedIn,
+    SignedOut,
+    Restored,
 }
 
 #[derive(Clone)]
@@ -93,6 +110,47 @@ impl Service {
 
     pub fn register(&self, name: String) {
         self.background("registro", move |c| Event::Registered { result: c.register(&name), name });
+    }
+
+    fn account(
+        &self,
+        change: AccountChange,
+        work: impl FnOnce(&Client) -> Result<Account, ApiError> + Send + 'static,
+    ) {
+        self.background("conta", move |c| Event::Account { change, result: work(c) });
+    }
+
+    pub fn create_account(&self, username: String, password: Password) {
+        self.account(AccountChange::Created, move |c| c.create_account(&username, &password));
+    }
+
+    pub fn sign_in(&self, username: String, password: Password) {
+        self.account(AccountChange::SignedIn, move |c| c.sign_in(&username, &password));
+    }
+
+    pub fn sign_out(&self) {
+        self.account(AccountChange::SignedOut, Client::sign_out);
+    }
+
+    pub fn restore(&self, backup: Backup, password: Password, replace: bool) {
+        self.account(AccountChange::Restored, move |c| c.restore(&backup, &password, replace));
+    }
+
+    /// Abre a janela do sistema para escolher a cópia de segurança.
+    pub fn choose_backup(&self) {
+        self.background("arquivo", |_| {
+            // Onde o navegador costuma salvar a cópia.
+            let downloads = std::env::home_dir().map(|home| home.join("Downloads"));
+            let dialog = rfd::FileDialog::new()
+                .set_directory(downloads.filter(|d| d.is_dir()).unwrap_or_default())
+                .set_title("Escolha a cópia de segurança")
+                .add_filter("Cópia de segurança", &["json"]);
+            Event::BackupChosen(dialog.pick_file().map(|path| Backup::read(&path)))
+        });
+    }
+
+    pub fn read_backup(&self, path: PathBuf) {
+        self.background("arquivo", move |_| Event::BackupChosen(Some(Backup::read(&path))));
     }
 
     /// Executa as mudanças em ordem e para na primeira que falhar.
