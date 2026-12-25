@@ -350,6 +350,16 @@ func runAgent(stop <-chan struct{}, headless bool) error {
 	go acct.RestoreSessionRetry(15, time.Second)
 	startService("Scraper", cfg.Scraper.Enabled, scr.Start)
 	startService("P2P", cfg.P2PEnabled(), p2pConn.Start)
+	// Antes do Start: regras que chegarem durante a partida também pedem conferência.
+	pararVigia := sitesMgr.WatchCert(func() uint64 {
+		if ledgerEng == nil {
+			return 0
+		}
+		if p := ledgerEng.Policy(); p != nil {
+			return p.Seq
+		}
+		return 0
+	})
 	if err := sitesMgr.Start(); err != nil {
 		buf.Errorf("agent", "servidor de sites: %v", err)
 	}
@@ -404,6 +414,7 @@ func runAgent(stop <-chan struct{}, headless bool) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(ctx)
+		pararVigia()
 		_ = sitesMgr.Stop()
 		_ = cdns.Stop()
 		_ = cdb.Stop()
