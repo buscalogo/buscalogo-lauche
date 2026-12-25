@@ -1,0 +1,33 @@
+# Janela do BuscaLogo Agent em Rust
+
+Janela nativa, sem navegador embutido, em egui e FastFrame. Ela só conversa com
+o `buscalogo-agentd` que já está rodando, pela API local dele; não inicia, não
+para e não instala o serviço.
+
+```sh
+cargo run --release                                  # usa http://127.0.0.1:9970
+cargo run --release -- --api http://127.0.0.1:19970  # ou BUSCALOGO_AGENT_API
+```
+
+Para mexer na janela sem um Agent de verdade, abra o simulado e aponte para ele:
+
+```sh
+cargo run --example servidor_simulado -- 19970 normal
+```
+
+Os cenários estão no começo de `examples/servidor_simulado.rs`.
+
+## Onde fica cada coisa
+
+- `src/api/`: cliente HTTP e frases de erro. Nada bruto do servidor vai à tela.
+- `src/domains.rs`: regras dos domínios (o que abre, situação, o que salvar).
+- `src/service.rs`: threads que fazem as consultas, fora da interface.
+- `src/ui/`: telas. `src/desktop.rs`: ícone perto do relógio.
+- `tests/`: cliente e interface contra o Agent simulado de `tests/apoio/`.
+
+## Conferir
+
+```sh
+cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+cargo build --release --target x86_64-pc-windows-gnu   # precisa do mingw-w64
+```

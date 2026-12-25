@@ -1,0 +1,66 @@
+//! Agent simulado para abrir a janela sem um Agent de verdade.
+//!
+//! `cargo run --example servidor_simulado -- 19970 [cenario]`
+//! Cenários: normal, vazio, muitos, sem-conta, leve, desconectado, sem-dns, lento, atualizacao.
+
+#[path = "../tests/apoio/servidor.rs"]
+mod servidor;
+
+use std::net::TcpListener;
+use std::time::Duration;
+
+use serde_json::json;
+use servidor::{OUTRO, Servidor, dominio};
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let porta = args.next().unwrap_or_else(|| "19970".into());
+    let cenario = args.next().unwrap_or_else(|| "normal".into());
+    let s = Servidor::em(&format!("127.0.0.1:{porta}"));
+    // Um programa que responde, em uma porta livre.
+    let programa = TcpListener::bind("127.0.0.1:0").expect("porta livre");
+    let vivo = format!("http://{}", programa.local_addr().expect("endereço"));
+    {
+        let mut e = s.estado();
+        let site = |host: &str, destino: &str, ligado: bool| json!({ "host": host, "type": "proxy", "upstream": destino, "enabled": ligado });
+        if cenario != "vazio" {
+            e.dominios.push(dominio(
+                "padaria.bl",
+                &[
+                    "bl1 www ALIAS padaria.bl",
+                    "bl1 loja AAAA 202:1111:2222:3333::1",
+                    &format!("bl1 filial AAAA {OUTRO}"),
+                ],
+            ));
+            e.dominios.push(dominio("cameras.lo", &[]));
+            e.dominios.push(dominio("fotos-da-familia.bl", &[]));
+            e.dominios.push(dominio("quintal.bl", &[]));
+            e.sites = vec![
+                site("padaria.bl", &vivo, true),
+                site("www.padaria.bl", &vivo, true),
+                site("loja.padaria.bl", "http://127.0.0.1:1", true),
+                site("cameras.lo", "http://192.168.0.40:8080", false),
+                json!({ "host": "fotos-da-familia.bl", "type": "static", "enabled": true }),
+            ];
+            e.certificado = vec!["padaria.bl".into(), "www.padaria.bl".into(), "loja.padaria.bl".into()];
+        }
+        match cenario.as_str() {
+            "muitos" => {
+                for i in 1..=12 {
+                    e.dominios.push(dominio(&format!("um-nome-bem-comprido-para-testar-a-tela-{i}.bl"), &[]));
+                }
+            }
+            "sem-conta" => e.conta = false,
+            "leve" => e.cliente_leve = true,
+            "desconectado" => e.conectado = false,
+            "sem-dns" => e.dns = false,
+            "lento" => e.demora = Duration::from_secs(5),
+            "atualizacao" => e.atualizacao = true,
+            _ => {}
+        }
+    }
+    println!("{}", s.url);
+    loop {
+        std::thread::park();
+    }
+}
