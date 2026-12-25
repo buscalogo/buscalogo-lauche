@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -378,34 +379,44 @@ func readPrivateKey() (ed25519.PrivateKey, error) {
 	return ed25519.PrivateKey(raw), nil
 }
 
-func (s *Service) findByUsername(username string) (*userDoc, error) {
-	username = strings.ToLower(strings.TrimSpace(username))
+// cadastros devolve todos os cadastros deste computador.
+func (s *Service) cadastros() ([]*userDoc, error) {
 	if !s.useCouch() {
-		return findUserFileByUsername(username)
+		return loadUserFiles()
 	}
 	rows, err := s.cdb.ListDocsPaged(usersDB, "user_", "user_\ufff0", 500, 0)
 	if err != nil {
-		// fallback ficheiro se CouchDB não responder
-		if doc, err2 := findUserFileByUsername(username); err2 == nil && doc != nil {
-			return doc, nil
+		// CouchDB fora do ar: vale a cópia em arquivo.
+		if docs, err2 := loadUserFiles(); err2 == nil && len(docs) > 0 {
+			return docs, nil
 		}
 		return nil, err
 	}
+	var out []*userDoc
 	for _, row := range rows {
 		var doc userDoc
-		if json.Unmarshal(row.Doc, &doc) != nil {
+		if json.Unmarshal(row.Doc, &doc) != nil || doc.DocType != "user" {
 			continue
 		}
-		if doc.DocType != "user" {
-			continue
+		doc.ID, doc.Rev = row.ID, row.Rev
+		if doc.UserID == "" {
+			doc.UserID = strings.TrimPrefix(row.ID, "user_")
 		}
-		if strings.EqualFold(doc.Username, username) {
-			doc.ID = row.ID
-			doc.Rev = row.Rev
-			return &doc, nil
-		}
+		out = append(out, &doc)
 	}
-	return nil, nil
+	return out, nil
+}
+
+// findByUsername devolve os cadastros com esse nome. Pode haver mais de um: criar uma conta e
+// depois restaurar o backup de outra com o mesmo nome deixa os dois.
+func (s *Service) findByUsername(username string) ([]*userDoc, error) {
+	docs, err := s.cadastros()
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(docs, func(d *userDoc) bool {
+		return !strings.EqualFold(d.Username, strings.TrimSpace(username))
+	}), nil
 }
 
 func (s *Service) findByID(userID string) (*userDoc, error) {
@@ -703,7 +714,7 @@ func (s *Service) Register(username, password string, substituir bool) (*PublicU
 
 	if existing, err := s.findByUsername(username); err != nil {
 		return nil, "", err
-	} else if existing != nil {
+	} else if len(existing) > 0 {
 		return nil, "", fmt.Errorf("username já está em uso")
 	}
 
@@ -748,14 +759,14 @@ func (s *Service) Login(username, password string) (*PublicUser, string, error) 
 		return nil, "", err
 	}
 	username = strings.ToLower(strings.TrimSpace(username))
-	doc, err := s.findByUsername(username)
+	docs, err := s.findByUsername(username)
 	if err != nil {
 		return nil, "", err
 	}
-	if doc == nil {
-		return nil, "", fmt.Errorf("usuário ou senha inválidos")
-	}
-	if bcrypt.CompareHashAndPassword([]byte(doc.PasswordHash), []byte(password)) != nil {
+	docs = slices.DeleteFunc(docs, func(d *userDoc) bool {
+		return bcrypt.CompareHashAndPassword([]byte(d.PasswordHash), []byte(password)) != nil
+	})
+	if len(docs) == 0 {
 		return nil, "", fmt.Errorf("usuário ou senha inválidos")
 	}
 	if _, err := s.EnsureServerID(); err != nil {
@@ -770,11 +781,16 @@ func (s *Service) Login(username, password string) (*PublicUser, string, error) 
 		}
 		return nil, "", fmt.Errorf("a chave desta conta está danificada ou ilegível neste computador; restaure o backup da conta")
 	}
-	// confere se pubkey bate
+	// Entre cadastros com o mesmo nome e a mesma senha, vale o que é da chave deste computador.
 	want := hex.EncodeToString(priv.Public().(ed25519.PublicKey))
-	if doc.PublicKey != "" && doc.PublicKey != want {
+	i := slices.IndexFunc(docs, func(d *userDoc) bool { return d.PublicKey == want })
+	if i < 0 {
+		i = slices.IndexFunc(docs, func(d *userDoc) bool { return d.PublicKey == "" })
+	}
+	if i < 0 {
 		return nil, "", fmt.Errorf("a chave guardada neste computador é de outra conta; para entrar com esta, restaure o backup dela")
 	}
+	doc := docs[i]
 	if doc.PublicKey == "" {
 		doc.PublicKey = want
 		doc.UpdatedAt = time.Now().UTC().Format(time.RFC3339)

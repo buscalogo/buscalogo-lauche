@@ -324,3 +324,35 @@ func TestEntrarSemAChaveNaoCriaOutra(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// Dois cadastros com o mesmo nome: a pessoa criou "ana" no computador novo e depois restaurou o
+// backup da "ana" de sempre. Entra o cadastro que é da chave deste computador.
+func TestEntrarComNomeRepetido(t *testing.T) {
+	for i := range 6 { // os identificadores são sorteados, e com eles a ordem de busca
+		bom, _ := backupDe(t, "ana")
+		t.Setenv("BUSCALOGO_HOME", t.TempDir())
+		s := New(nil, nil)
+		if _, _, err := s.Register("ana", "provisoria", false); err != nil {
+			t.Fatal(err)
+		}
+		restaurada, _, err := s.ImportBackup(bom, "definitiva")
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, _, err := New(nil, nil).Login("ana", "definitiva")
+		if err != nil || u.ID != restaurada.ID {
+			t.Fatalf("%d: a senha certa foi recusada: %v", i, err)
+		}
+		// A senha do outro cadastro não abre a conta que está em uso.
+		if _, _, err := New(nil, nil).Login("ana", "provisoria"); err == nil {
+			t.Fatalf("%d: entrou com o cadastro que não tem mais a chave", i)
+		}
+		// Com a mesma senha nos dois, também vale o da chave.
+		if _, _, err := s.ImportBackup(bom, "provisoria"); err != nil {
+			t.Fatal(err)
+		}
+		if u, _, err := New(nil, nil).Login("ana", "provisoria"); err != nil || u.ID != restaurada.ID {
+			t.Fatalf("%d: mesma senha: %v", i, err)
+		}
+	}
+}

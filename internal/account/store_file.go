@@ -128,64 +128,30 @@ func saveUserFile(doc *userDoc) error {
 	return guarda.Grava(path, raw)
 }
 
-func findUserFileByUsername(username string) (*userDoc, error) {
-	username = strings.ToLower(strings.TrimSpace(username))
+// loadUserFiles lê todos os cadastros guardados em arquivo; os ilegíveis ficam de fora.
+func loadUserFiles() ([]*userDoc, error) {
 	dir, err := usersDir()
 	if err != nil {
 		return nil, err
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
 		return nil, err
 	}
+	var out []*userDoc
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasPrefix(e.Name(), "user_") || !strings.HasSuffix(e.Name(), ".json") {
+		id, ok := strings.CutPrefix(strings.TrimSuffix(e.Name(), ".json"), "user_")
+		if e.IsDir() || !ok || !strings.HasSuffix(e.Name(), ".json") {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
-		if err != nil {
-			continue
-		}
-		var doc userDoc
-		if json.Unmarshal(raw, &doc) != nil || doc.DocType != "user" {
-			continue
-		}
-		if strings.EqualFold(doc.Username, username) {
-			if doc.UserID == "" {
-				id := strings.TrimSuffix(strings.TrimPrefix(e.Name(), "user_"), ".json")
-				doc.UserID = id
-			}
-			doc.ID = "user_" + doc.UserID
-			return &doc, nil
+		if doc, err := loadUserFile(id); err == nil && doc != nil {
+			out = append(out, doc)
 		}
 	}
-	return nil, nil
+	return out, nil
 }
 
 func hasUserFile() bool {
-	dir, err := usersDir()
-	if err != nil {
-		return false
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return false
-	}
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasPrefix(e.Name(), "user_") || !strings.HasSuffix(e.Name(), ".json") {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
-		if err != nil {
-			continue
-		}
-		var doc userDoc
-		if json.Unmarshal(raw, &doc) == nil && doc.DocType == "user" && doc.UserID != "" {
-			return true
-		}
-	}
-	return false
+	docs, err := loadUserFiles()
+	return err == nil && len(docs) > 0
 }
