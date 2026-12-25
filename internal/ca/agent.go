@@ -39,6 +39,10 @@ type AgentHelper struct {
 
 	mu   sync.RWMutex
 	root []byte
+
+	// leafMu deixa pedir, trocar e recuperar o certificado um por vez: os arquivos em disco são
+	// um conjunto só (chave, certificado e cadeia).
+	leafMu sync.Mutex
 }
 
 // SetRootCache guarda em memória e em data/certs/rootCA.pem as raízes confiáveis: as embutidas
@@ -124,12 +128,15 @@ func (h *AgentHelper) EnsureRoot() ([]byte, error) {
 	return nil, fmt.Errorf("não foi possível obter rootCA de nenhum registry")
 }
 
-// ForceEnsureLeaf removes any local leaf and asks a registry to issue a new one.
+// ForceEnsureLeaf pede um certificado novo mesmo que o atual sirva. Se o pedido falhar, o atual
+// continua no disco.
 func (h *AgentHelper) ForceEnsureLeaf(domains []string, certDir string) error {
 	return h.forceEnsureLeaf(domains, certDir, EmbeddedRootsPEM())
 }
 
 func (h *AgentHelper) forceEnsureLeaf(domains []string, certDir string, base [][]byte) error {
+	h.leafMu.Lock()
+	defer h.leafMu.Unlock()
 	// Com endereço nas regras, nada sai do lugar antes de a resposta ser conferida.
 	if urls := h.policyURLs(); len(urls) > 0 {
 		return h.ensure(urls, domains, certDir, base, true)
@@ -164,11 +171,13 @@ func (h *AgentHelper) EnsureLeaf(domains []string, certDir string) error {
 
 // ensureLeaf recebe as raízes de base (as embutidas, fora dos testes).
 func (h *AgentHelper) ensureLeaf(domains []string, certDir string, base [][]byte) error {
+	h.leafMu.Lock()
+	defer h.leafMu.Unlock()
 	return h.ensure(h.policyURLs(), domains, certDir, base, false)
 }
 
 // ensure segue o fluxo das regras quando há urls, e a descoberta de emissores quando não há.
-// force só vale no primeiro.
+// force só vale no primeiro. Quem chama segura leafMu.
 func (h *AgentHelper) ensure(urls, domains []string, certDir string, base [][]byte, force bool) error {
 	roots := h.trustedRoots(base)
 	if len(roots) == 0 {
