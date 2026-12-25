@@ -60,6 +60,10 @@ type Server struct {
 	p2pdomain *p2pdomain.Service
 	ca        *ca.Authority
 	srv       *http.Server
+	ln        net.Listener  // porta já reservada; nil = o ListenAndServe abre
+	fim       chan struct{} // fechado no Shutdown: encerra o registro ao vivo
+	fimOnce   sync.Once
+	encerrar  func() // encerra o programa inteiro; nil = a própria API para os serviços
 	// profile identifica o produto ("" = Agent completo, "dns" = cliente só-DNS).
 	profile string
 	// rootPEM fornece a rootCA pública quando não há Authority nem gerenciador de sites.
@@ -77,7 +81,7 @@ type Server struct {
 }
 
 func New(cfg *config.Config, buf *logx.Buffer, cdns *coredns.Service, y *yggdrasil.Service, cdb *couchdb.Service, scr *scraper.Service, acct *account.Service, p2pConn *p2p.Connector, d *dns.Manager, sm *sites.Manager, upd *update.Service, eng *ledger.Engine, domainGossip *p2pdomain.Service) *Server {
-	s := &Server{cfg: cfg, buf: buf, coredns: cdns, ygg: y, couchdb: cdb, scraper: scr, account: acct, p2p: p2pConn, dns: d, sites: sm, updater: upd, ledger: eng, p2pdomain: domainGossip}
+	s := &Server{cfg: cfg, buf: buf, coredns: cdns, ygg: y, couchdb: cdb, scraper: scr, account: acct, p2p: p2pConn, dns: d, sites: sm, updater: upd, ledger: eng, p2pdomain: domainGossip, fim: make(chan struct{})}
 	if upd != nil {
 		upd.SetOnInstalled(func() {
 			daemon, err := paths.DaemonExecutable()
@@ -371,21 +375,47 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.Handle("/", frontend.Handler())
 }
 
-func (s *Server) ListenAndServe() error {
-	addr := strings.TrimSpace(s.cfg.API.Listen)
+// Listen reserva a porta da API antes de o resto do programa começar.
+func Listen(cfg *config.Config) (net.Listener, error) {
+	return net.Listen("tcp", listenAddr(cfg))
+}
+
+// SetListener entrega a porta reservada por Listen.
+func (s *Server) SetListener(ln net.Listener) { s.ln = ln }
+
+// SetShutdown define como /api/shutdown encerra o programa inteiro.
+func (s *Server) SetShutdown(fn func()) { s.encerrar = fn }
+
+func listenAddr(cfg *config.Config) string {
+	addr := strings.TrimSpace(cfg.API.Listen)
 	// Registry com 0.0.0.0 legado: promove a dual-stack para CA/gossip HTTP na mesh Ygg.
 	if strings.HasPrefix(addr, "0.0.0.0:") || addr == "0.0.0.0" {
 		addr = config.DualStackAPIListen(addr)
-		s.cfg.API.Listen = addr
-		if s.srv != nil {
-			s.srv.Addr = addr
-		}
+		cfg.API.Listen = addr
 	}
-	s.buf.Infof("api", "API ouvindo em http://%s", addr)
+	return addr
+}
+
+func (s *Server) ListenAndServe() error {
+	s.srv.Addr = listenAddr(s.cfg)
+	s.buf.Infof("api", "API ouvindo em http://%s", s.srv.Addr)
+	if s.ln != nil {
+		return s.srv.Serve(s.ln)
+	}
 	return s.srv.ListenAndServe()
 }
 
-func (s *Server) Shutdown(ctx context.Context) error { return s.srv.Shutdown(ctx) }
+// Shutdown fecha a API. O registro ao vivo do painel só terminava quando a pessoa fechava a
+// janela, e segurava a parada até o fim do prazo; agora é encerrado aqui. O que não terminar
+// dentro de ctx é cortado.
+func (s *Server) Shutdown(ctx context.Context) error {
+	s.fimOnce.Do(func() { close(s.fim) })
+	err := s.srv.Shutdown(ctx)
+	if err != nil {
+		_ = s.srv.Close()
+	}
+	return err
+}
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -1505,6 +1535,8 @@ func (s *Server) handleLogsStream(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		case <-r.Context().Done():
 			return
+		case <-s.fim:
+			return
 		}
 	}
 }
@@ -1957,7 +1989,11 @@ func (s *Server) handleUpdateRestartApp(w http.ResponseWriter, r *http.Request) 
 func (s *Server) stopAllAndExit() {
 	time.Sleep(100 * time.Millisecond)
 	s.buf.Infof("api", "encerrando serviços (solicitação de shutdown)")
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	if s.encerrar != nil {
+		s.encerrar()
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_ = s.Shutdown(ctx)
 	if s.p2pdomain != nil {

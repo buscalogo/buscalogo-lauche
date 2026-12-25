@@ -520,7 +520,24 @@ func (s *Service) Stop() error {
 	if s.proc == nil {
 		return nil
 	}
-	return s.proc.Stop()
+	err := s.proc.Stop()
+	s.paraEpmd()
+	return err
+}
+
+// paraEpmd encerra o epmd deste CouchDB. O Erlang o solta do grupo de processos, então ele
+// continuava no ar depois que o programa saía.
+func (s *Service) paraEpmd() {
+	root, err := s.ReleaseRoot()
+	if err != nil || root == "" || s.cfg.CouchDB.Mode == "external" {
+		return
+	}
+	bins, _ := filepath.Glob(filepath.Join(root, "erts-*", "bin", "epmd"))
+	for _, bin := range bins {
+		// O script de partida o chama por <raiz>/bin/../erts-X/bin/epmd.
+		rel, _ := filepath.Rel(root, bin)
+		_ = process.KillExistingByBinary(s.buf, "couchdb", root+"/bin/../"+rel)
+	}
 }
 
 func (s *Service) Restart() error {

@@ -766,7 +766,7 @@ func (m *Manager) stop() error {
 	m.tlsRunning = false
 	m.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	first := web.fecha(ctx)
 	if err := https.fecha(ctx); err != nil && first == nil {

@@ -170,9 +170,9 @@ func renderCorefile(addr, cacheDir string, upstreams, yggdns []string, yggEnable
 	fmt.Fprintf(&b, ".:%s {\n", port)
 	fmt.Fprintf(&b, "    bind %s\n", bind)
 	fmt.Fprintf(&b, "    errors\n")
-	fmt.Fprintf(&b, "    health :5335 {\n")
-	fmt.Fprintf(&b, "        lameduck 5s\n")
-	fmt.Fprintf(&b, "    }\n")
+	// Sem "lameduck": ele segura cada parada por alguns segundos para um balanceador de carga
+	// perceber, e aqui não existe nenhum.
+	fmt.Fprintf(&b, "    health :5335\n")
 	fmt.Fprintf(&b, "    ready :5336\n")
 	fmt.Fprintf(&b, "    # sites.hosts + registry/hosts mesclados (hosts só 1x por bloco)\n")
 	fmt.Fprintf(&b, "    hosts %s {\n", hostsFile)

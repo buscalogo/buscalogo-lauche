@@ -3,12 +3,17 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"flag"
+	"fmt"
 	"log"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -58,20 +63,13 @@ func main() {
 	}
 
 	stop := make(chan struct{})
-	if *noTray {
-		go func() {
-			sigs := make(chan os.Signal, 1)
-			signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
-			<-sigs
-			close(stop)
-		}()
-		if err := runAgent(stop, true); err != nil {
-			log.Fatalf("agent: %v", err)
-		}
-		return
-	}
-
-	if err := runAgent(stop, false); err != nil {
+	go func() {
+		sigs := make(chan os.Signal, 1)
+		signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+		<-sigs
+		close(stop)
+	}()
+	if err := runAgent(stop, *noTray); err != nil {
 		log.Fatalf("agent: %v", err)
 	}
 }
@@ -88,19 +86,81 @@ func runTrayUIOnly() {
 }
 
 // runAgent inicia o stack completo. Quando headless=true, bloqueia até stop fechar.
-// Quando headless=false, corre o systray e encerra ao sair do tray.
+// Quando headless=false, corre o systray e encerra ao sair do tray, ou quando stop fechar.
 func runAgent(stop <-chan struct{}, headless bool) error {
 	home, err := paths.Home()
 	if err != nil {
 		return err
 	}
-
 	cfg, err := config.Load()
 	if err != nil {
 		return err
 	}
-
 	buf := logx.NewBuffer(cfg.Cache.Size)
+
+	postUpdate := os.Getenv("BUSCALOGO_POST_UPDATE") == "1"
+	_ = os.Unsetenv("BUSCALOGO_POST_UPDATE")
+	ln, err := ocupa(home, cfg, buf, postUpdate, stop)
+	if errors.Is(err, errParadaPedida) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	// A parada pode ser pedida de fora (sinal, serviço do Windows) ou pelo painel.
+	pedido := make(chan struct{})
+	pede := sync.OnceFunc(func() { close(pedido) })
+	go func() {
+		<-stop
+		pede()
+	}()
+	p := novaParada(buf)
+
+	// A partida leva vários segundos e pode esperar por disco e rede. Ela corre à parte para que
+	// um pedido de parada seja atendido na hora, e não só quando ela terminar.
+	type resultado struct {
+		bandeja *tray.Tray
+		err     error
+	}
+	partida := make(chan resultado, 1)
+	go func() {
+		t, err := inicia(home, cfg, buf, p, ln, postUpdate, pede)
+		partida <- resultado{t, err}
+	}()
+	var r resultado
+	select {
+	case r = <-partida:
+	case <-pedido:
+	}
+	if r.err == nil && r.bandeja != nil && headless {
+		buf.Infof("agent", "modo headless (sem systray)")
+		<-pedido
+	}
+	if r.err != nil || r.bandeja == nil || headless {
+		p.para()
+		return r.err
+	}
+
+	env := tray.CheckEnvironment()
+	log.Printf("systray ambiente: desktop=%s ok=%v", env.Desktop, env.OK)
+	buf.Infof("agent", "systray ambiente: desktop=%s ok=%v", env.Desktop, env.OK)
+	if !env.OK {
+		log.Printf("AVISO systray: %s", env.Warning)
+		buf.Warnf("agent", "systray pode não aparecer: %s", env.Warning)
+	}
+	go func() {
+		<-pedido
+		p.para()
+		os.Exit(0) // a bandeja pode não ter como fechar sozinha
+	}()
+	r.bandeja.Run()
+	p.para()
+	return nil
+}
+
+// inicia sobe os serviços e inscreve em p a parada de cada um.
+func inicia(home string, cfg *config.Config, buf *logx.Buffer, p *parada, ln net.Listener, postUpdate bool, pedeParada func()) (*tray.Tray, error) {
 	log.Printf("BuscaLogo Agent iniciando (home=%s)", home)
 	log.Printf("API painel: http://%s", cfg.API.Listen)
 	log.Printf("DNS resolver: %s:%d (modo=%s)", cfg.DNS.Listen, cfg.DNS.Port, cfg.DNS.Mode)
@@ -139,9 +199,7 @@ func runAgent(stop <-chan struct{}, headless bool) error {
 	buf.Infof("agent", "Scraper: nativo Go → %s (enabled=%v)", scrapeBackend, cfg.Scraper.Enabled)
 	buf.Infof("agent", "P2P busca: %d signaling(s) enabled=%v", len(cfg.P2P.SignalingURLs), cfg.P2PEnabled())
 
-	postUpdate := os.Getenv("BUSCALOGO_POST_UPDATE") == "1"
 	if postUpdate {
-		_ = os.Unsetenv("BUSCALOGO_POST_UPDATE")
 		buf.Infof("agent", "reinício pós-atualização — limpando processos órfãos")
 		cleanupStaleProcesses(buf)
 		time.Sleep(2 * time.Second)
@@ -177,6 +235,9 @@ func runAgent(stop <-chan struct{}, headless bool) error {
 	var regStore store.Store
 	if cfg.RegistryEnabled() {
 		st, err := store.Open(cfg.Registry.Engine, cfg.Registry.Path)
+		if errors.Is(err, store.ErrInUse) {
+			return nil, fmt.Errorf("outra cópia do BuscaLogo ainda usa a pasta %s; feche-a, ou reinicie o computador, e abra de novo", home)
+		}
 		if err != nil {
 			buf.Errorf("agent", "registry store: %v", err)
 		} else {
@@ -204,6 +265,10 @@ func runAgent(stop <-chan struct{}, headless bool) error {
 			} else if config.DefaultRegistryYggIP != "" {
 				buf.Infof("agent", "DefaultRegistryYggIP=%s (sem static_peers na config)", config.DefaultRegistryYggIP)
 			}
+			p.aoParar("registro de domínios", func() {
+				_ = domainGossip.Stop()
+				_ = regStore.Close()
+			})
 		}
 	}
 
@@ -291,6 +356,15 @@ func runAgent(stop <-chan struct{}, headless bool) error {
 	}()
 
 	srv := api.New(cfg, buf, cdns, ygg, cdb, scr, acct, p2pConn, dnsMgr, sitesMgr, updater, ledgerEng, domainGossip)
+	if ln != nil {
+		srv.SetListener(ln)
+	}
+	srv.SetShutdown(pedeParada)
+	p.aoParar("API", func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	})
 	updater.StartBackground()
 
 	if err := sitesMgr.SyncHosts(); err != nil {
@@ -306,6 +380,11 @@ func runAgent(stop <-chan struct{}, headless bool) error {
 			buf.Errorf("agent", "falha ao iniciar %s: %v", name, err)
 		}
 	}
+	p.aoParar("Yggdrasil", func() { _ = ygg.Stop() })
+	p.aoParar("CoreDNS", func() { _ = cdns.Stop() })
+	p.aoParar("CouchDB", func() { _ = cdb.Stop() })
+	p.aoParar("Scraper", func() { _ = scr.Stop() })
+	p.aoParar("P2P", func() { _ = p2pConn.Stop() })
 	startService("Yggdrasil", cfg.Yggdrasil.Enabled, ygg.Start)
 	if cfg.Yggdrasil.Enabled {
 		time.Sleep(1500 * time.Millisecond)
@@ -360,6 +439,10 @@ func runAgent(stop <-chan struct{}, headless bool) error {
 		}
 		return 0
 	})
+	p.aoParar("sites", func() {
+		pararVigia()
+		_ = sitesMgr.Stop()
+	})
 	if err := sitesMgr.Start(); err != nil {
 		buf.Errorf("agent", "servidor de sites: %v", err)
 	}
@@ -399,55 +482,19 @@ func runAgent(stop <-chan struct{}, headless bool) error {
 		}()
 	}
 
-	go func() {
-		if err := srv.ListenAndServe(); err != nil {
-			buf.Errorf("agent", "API: %v", err)
-		}
-	}()
+	if ln != nil {
+		go func() {
+			if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				buf.Errorf("agent", "API: %v", err)
+			}
+		}()
+	}
 
 	panelURL := "http://" + cfg.API.Listen
 	log.Printf("painel web pronto em %s", panelURL)
 	buf.Infof("agent", "painel web em %s", panelURL)
 
-	shutdown := func() {
-		buf.Infof("agent", "encerrando serviços...")
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(ctx)
-		pararVigia()
-		_ = sitesMgr.Stop()
-		_ = cdns.Stop()
-		_ = cdb.Stop()
-		_ = scr.Stop()
-		_ = p2pConn.Stop()
-		if domainGossip != nil {
-			_ = domainGossip.Stop()
-		}
-		if regStore != nil {
-			_ = regStore.Close()
-		}
-		_ = ygg.Stop()
-		buf.Infof("agent", "encerrado")
-	}
-
-	if headless {
-		buf.Infof("agent", "modo headless (sem systray)")
-		<-stop
-		shutdown()
-		return nil
-	}
-
-	env := tray.CheckEnvironment()
-	log.Printf("systray ambiente: desktop=%s ok=%v", env.Desktop, env.OK)
-	buf.Infof("agent", "systray ambiente: desktop=%s ok=%v", env.Desktop, env.OK)
-	if !env.OK {
-		log.Printf("AVISO systray: %s", env.Warning)
-		buf.Warnf("agent", "systray pode não aparecer: %s", env.Warning)
-	}
-
-	tray.New(panelURL, buf, cfg, cdns, ygg, cdb, scr, sitesMgr, nil).Run()
-	shutdown()
-	return nil
+	return tray.New(panelURL, buf, cfg, cdns, ygg, cdb, scr, sitesMgr, nil), nil
 }
 
 func cleanupStaleProcesses(buf *logx.Buffer) {

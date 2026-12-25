@@ -3,6 +3,7 @@
 package singleinstance
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"syscall"
@@ -15,8 +16,12 @@ func lockFile(path string) (func(), error) {
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = f.Close()
-		return func() {}, fmt.Errorf("outra instância já está usando este home (lock %s): %w", path, err)
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return func() {}, fmt.Errorf("%w (lock %s)", ErrInUse, path)
+		}
+		return func() {}, fmt.Errorf("travar %s: %w", path, err)
 	}
+	_ = f.Truncate(0)
 	_, _ = f.WriteString(fmt.Sprintf("%d\n", os.Getpid()))
 	_ = f.Sync()
 	return func() {

@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -9,6 +10,9 @@ import (
 
 	"github.com/dgraph-io/badger/v4"
 )
+
+// ErrInUse diz que outro programa não soltou o registro de domínios a tempo.
+var ErrInUse = errors.New("registro de domínios em uso por outro programa")
 
 // lockWait é quanto esperar o programa anterior terminar.
 var lockWait = 90 * time.Second
@@ -47,6 +51,9 @@ func openBadger(opts badger.Options) (Store, error) {
 	for end := time.Now().Add(lockWait); err != nil && strings.Contains(err.Error(), "directory lock") && time.Now().Before(end); {
 		time.Sleep(500 * time.Millisecond)
 		db, err = badger.Open(opts)
+	}
+	if err != nil && strings.Contains(err.Error(), "directory lock") {
+		return nil, fmt.Errorf("%w: %v", ErrInUse, err)
 	}
 	if err != nil {
 		return nil, err
