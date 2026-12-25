@@ -1414,19 +1414,43 @@ async function bootAccountGate() {
   return d;
 }
 
+// Já existe uma conta neste computador: explica o que se perde e só substitui com a confirmação.
+const REPLACE_WARNING = `Este computador já tem uma conta.
+
+Se você criar outra no lugar dela:
+• os domínios .bl e .lo registrados com a conta atual não poderão mais ser alterados nem transferidos neste computador;
+• os sites que você publica com esses domínios podem parar de funcionar.
+
+Antes de continuar, entre na conta atual e use “Baixar backup + chave”.
+Uma cópia da chave atual fica guardada na pasta de dados do BuscaLogo, mas não conte só com ela.
+
+Substituir a conta atual mesmo assim?`;
+
+async function registerAccount(username, password) {
+  const send = async (extra) => {
+    const r = await fetch("/api/account/register", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password, ...extra }),
+    });
+    return { r, d: await r.json() };
+  };
+  let { r, d } = await send({});
+  if (r.status === 409 && d.conta_existente) {
+    if (!window.confirm(REPLACE_WARNING)) throw new Error("Nada foi mudado: a conta atual continua neste computador. Entre com ela ou restaure o backup.");
+    ({ r, d } = await send({ substituir_conta: true }));
+  }
+  if (!r.ok || d.ok === false) throw new Error(d.error || "falha no cadastro");
+  return d;
+}
+
 async function accountRegister() {
   const username = $("#account-username")?.value?.trim();
   const password = $("#account-password")?.value || "";
   showAccountMsg("");
   try {
-    const r = await fetch("/api/account/register", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username, password }),
-    });
-    const d = await r.json();
-    if (!r.ok || d.ok === false) throw new Error(d.error || "falha no cadastro");
+    const d = await registerAccount(username, password);
     applyAccountMe(d.me || { logged_in: true, user: d.user, signing: true, has_account: true, setup_required: false });
     toast("Conta criada — baixe o backup com a chave!");
     showAccountMsg(d.message || "Conta criada. Use “Baixar backup + chave”.", false);
@@ -1446,14 +1470,7 @@ async function setupRegister() {
     return;
   }
   try {
-    const r = await fetch("/api/account/register", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username, password }),
-    });
-    const d = await r.json();
-    if (!r.ok || d.ok === false) throw new Error(d.error || "falha no cadastro");
+    const d = await registerAccount(username, password);
     applyAccountMe(d.me || { logged_in: true, user: d.user, signing: true, has_account: true, setup_required: false });
     toast("Conta criada — sistema liberado");
     // incentiva backup na aba Perfil

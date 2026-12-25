@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -858,12 +859,23 @@ func (s *Server) handleAccountRegister(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
+		// Replace só vem marcado depois que a pessoa leu o aviso e confirmou.
+		Replace bool `json:"substituir_conta"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "JSON inválido")
 		return
 	}
-	user, token, err := s.account.Register(body.Username, body.Password)
+	// Criar a primeira conta pela rede é permitido em servidores; trocar a que existe, não.
+	if body.Replace && !s.fromPanel(r) {
+		writeErr(w, http.StatusForbidden, "a conta só pode ser substituída no painel deste computador")
+		return
+	}
+	user, token, err := s.account.Register(body.Username, body.Password, body.Replace)
+	if errors.Is(err, account.ErrContaExiste) {
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": err.Error(), "conta_existente": true})
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "%v", err)
 		return

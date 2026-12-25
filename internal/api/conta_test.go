@@ -1,0 +1,72 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"buscalogo-agent/internal/account"
+	"buscalogo-agent/internal/config"
+)
+
+const painel = "http://127.0.0.1:9970"
+
+type pedido struct{ metodo, caminho, corpo, de, origem string }
+
+// comConta monta a API com uma conta em arquivo, numa pasta temporária.
+func comConta(t *testing.T, listen string) (chave string, chama func(pedido) (*httptest.ResponseRecorder, map[string]any)) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("BUSCALOGO_HOME", home)
+	cfg := config.Default()
+	cfg.API.Listen = listen
+	s := New(cfg, nil, nil, nil, nil, nil, account.New(nil, nil), nil, nil, nil, nil, nil, nil)
+	return filepath.Join(home, "data", "identity", "account.key"), func(p pedido) (*httptest.ResponseRecorder, map[string]any) {
+		r := httptest.NewRequest(p.metodo, p.caminho, strings.NewReader(p.corpo))
+		r.Host, r.RemoteAddr = "127.0.0.1:9970", "127.0.0.1:1"
+		if p.de != "" {
+			r.RemoteAddr = p.de
+		}
+		if p.origem != "" {
+			r.Header.Set("Origin", p.origem)
+		}
+		w := httptest.NewRecorder()
+		s.srv.Handler.ServeHTTP(w, r)
+		var d map[string]any
+		_ = json.Unmarshal(w.Body.Bytes(), &d)
+		return w, d
+	}
+}
+
+func TestRotaDeCadastroNaoTrocaAConta(t *testing.T) {
+	chave, chama := comConta(t, "0.0.0.0:9970")
+	cria := func(nome, extra, de string) (int, map[string]any) {
+		w, d := chama(pedido{"POST", "/api/account/register", `{"username":"` + nome + `","password":"secret12"` + extra + `}`, de, painel})
+		return w.Code, d
+	}
+	if c, d := cria("akira", "", ""); c != 200 {
+		t.Fatal(c, d)
+	}
+	antes, err := os.ReadFile(chave)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, d := cria("outra", "", ""); c != 409 || d["conta_existente"] != true || !strings.Contains(d["error"].(string), "já tem uma conta") {
+		t.Errorf("sem confirmação: %d %v", c, d)
+	}
+	if c, d := cria("outra", `,"substituir_conta":true`, "192.168.0.9:1"); c != 403 {
+		t.Errorf("substituição pedida pela rede: %d %v", c, d)
+	}
+	if agora, _ := os.ReadFile(chave); string(agora) != string(antes) {
+		t.Fatal("a chave mudou sem confirmação")
+	}
+	if c, d := cria("outra", `,"substituir_conta":true`, ""); c != 200 {
+		t.Errorf("com confirmação: %d %v", c, d)
+	}
+	if l, _ := filepath.Glob(filepath.Join(filepath.Dir(chave), "account-*.key")); len(l) != 1 {
+		t.Errorf("chave anterior: %v", l)
+	}
+}

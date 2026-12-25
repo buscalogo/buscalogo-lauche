@@ -133,16 +133,24 @@ func secretPath(path string) bool {
 	return strings.HasPrefix(path, "/api/logs/")
 }
 
+// fromPanel diz se o pedido vem do painel deste computador, ou de quem tem a senha da API ou
+// sessão própria.
+func (s *Server) fromPanel(r *http.Request) bool {
+	if foreignOrigin(r) || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		return false
+	}
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback() && r.Header.Get("X-Forwarded-For") == "" || s.tokenOK(r) || s.accountFromRequest(r) != nil
+}
+
 // secretGate protege essas rotas, inclusive na leitura: só o painel deste computador, ou quem
 // tem a senha da API ou sessão própria. Estar alguém conectado no Agent não basta, porque a
 // porta pode estar aberta para a malha e sites .bl podem ler a API local.
 func (s *Server) secretGate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if secretPath(r.URL.Path) && r.Method != http.MethodOptions {
-			host, _, _ := net.SplitHostPort(r.RemoteAddr)
-			ip := net.ParseIP(host)
-			local := ip != nil && ip.IsLoopback() && r.Header.Get("X-Forwarded-For") == ""
-			if foreignOrigin(r) || r.Header.Get("Sec-Fetch-Site") == "cross-site" || !local && !s.tokenOK(r) && s.accountFromRequest(r) == nil {
+			if !s.fromPanel(r) {
 				writeErr(w, http.StatusForbidden, "disponível só no painel deste computador")
 				return
 			}

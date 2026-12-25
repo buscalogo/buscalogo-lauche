@@ -24,7 +24,7 @@ func TestRegisterFileBackend(t *testing.T) {
 		t.Fatal("não deveria ter conta")
 	}
 
-	user, token, err := s.Register("akira", "secret12")
+	user, token, err := s.Register("akira", "secret12", false)
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}
@@ -48,7 +48,7 @@ func TestRegisterFileBackend(t *testing.T) {
 		t.Fatalf("login mismatch %+v", u2)
 	}
 
-	_, _, err = s2.Register("akira", "outro12")
+	_, _, err = s2.Register("akira", "outro12", true)
 	if err == nil {
 		t.Fatal("esperava username em uso")
 	}

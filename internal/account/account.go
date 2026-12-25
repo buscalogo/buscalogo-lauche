@@ -1,10 +1,12 @@
 package account
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,9 +17,13 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"buscalogo-agent/internal/couchdb"
+	"buscalogo-agent/internal/guarda"
 	"buscalogo-agent/internal/logx"
 	"buscalogo-agent/internal/paths"
 )
+
+// ErrContaExiste recusa criar uma conta por cima da que já está neste computador.
+var ErrContaExiste = errors.New("este computador já tem uma conta, e os domínios dela só podem ser mudados com a chave que está aqui; entre com essa conta ou restaure o backup dela")
 
 const (
 	usersDB    = "buscalogo_main"
@@ -86,6 +92,8 @@ type Backup struct {
 type Service struct {
 	cdb *couchdb.Service
 	buf *logx.Buffer
+
+	trocaMu sync.Mutex // criar e restaurar conta, um por vez
 
 	mu         sync.Mutex
 	serverID   string
@@ -255,6 +263,94 @@ func newUUID() string {
 
 func generateKeyPair() (ed25519.PublicKey, ed25519.PrivateKey, error) {
 	return ed25519.GenerateKey(rand.Reader)
+}
+
+// temConta diz se já há uma chave ou um cadastro neste computador. Uma chave danificada também
+// conta: ela pode ser recuperável.
+func (s *Service) temConta() (bool, error) {
+	path, err := keyPath()
+	if err != nil {
+		return false, err
+	}
+	if _, err := os.Lstat(path); err == nil {
+		return true, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("conferir se já existe uma conta: %w", err)
+	}
+	return s.HasAccount(), nil
+}
+
+// trocaConta grava o cadastro e a chave. A chave atual só sai do lugar no último passo, de uma
+// vez, e fica guardada em outro arquivo da mesma pasta; se algo falhar antes, tudo continua como
+// estava. Quem chama segura trocaMu e já validou os dados.
+func (s *Service) trocaConta(doc *userDoc, priv ed25519.PrivateKey) (err error) {
+	path, err := keyPath()
+	if err != nil {
+		return err
+	}
+	chave := []byte(hex.EncodeToString(priv))
+	nova, err := guarda.Prepara(path, chave)
+	if err != nil {
+		return fmt.Errorf("gravar a chave: %w", err)
+	}
+	defer nova.Descarta()
+	copia := ""
+	if atual, rerr := os.ReadFile(path); rerr != nil || !bytes.Equal(bytes.TrimSpace(atual), chave) {
+		if copia, err = guarda.Separa(path); err != nil {
+			return fmt.Errorf("guardar a chave anterior: %w", err)
+		}
+	}
+	defer func() {
+		if err != nil && copia != "" {
+			_ = os.Remove(copia)
+		}
+	}()
+
+	anterior, errAnterior := s.findByID(doc.UserID)
+	doc.Rev = s.userRev(doc.ID)
+	if err := s.putUser(doc); err != nil {
+		return fmt.Errorf("gravar o cadastro: %w", err)
+	}
+	if err := nova.Troca(); err != nil {
+		if errAnterior == nil {
+			s.desfazCadastro(doc, anterior)
+		}
+		return fmt.Errorf("gravar a chave: %w", err)
+	}
+	if copia != "" && s.buf != nil {
+		s.buf.Warnf("account", "a chave anterior ficou guardada em %s", copia)
+	}
+	return nil
+}
+
+// userRev devolve a revisão atual do cadastro no CouchDB, ou "" se não houver.
+func (s *Service) userRev(docID string) string {
+	if !s.useCouch() {
+		return ""
+	}
+	_, rev, err := s.cdb.GetDoc(usersDB, docID)
+	if err != nil {
+		return ""
+	}
+	return rev
+}
+
+// desfazCadastro volta o cadastro ao que era antes de uma troca que não terminou.
+func (s *Service) desfazCadastro(doc, anterior *userDoc) {
+	rev := s.userRev(doc.ID)
+	if anterior != nil {
+		anterior.Rev = rev
+		if err := s.putUser(anterior); err != nil && s.buf != nil {
+			s.buf.Errorf("account", "desfazer o cadastro: %v", err)
+		}
+		return
+	}
+	if rev != "" {
+		_ = s.cdb.DeleteDoc(usersDB, doc.ID, rev)
+	}
+	if p, err := userFilePath(doc.UserID); err == nil {
+		_ = os.Remove(p)
+	}
 }
 
 func writePrivateKey(priv ed25519.PrivateKey) error {
@@ -580,8 +676,10 @@ func (s *Service) SignScrape(docID, rawURL, updatedAt string) (createdBy any, si
 	return cb, hex.EncodeToString(sig), updatedAt, true
 }
 
-// Register cria conta, gera keypair e inicia sessão.
-func (s *Service) Register(username, password string) (*PublicUser, string, error) {
+// Register cria conta, gera keypair e inicia sessão. Se já houver uma conta neste computador,
+// recusa com ErrContaExiste, a menos que substituir venha marcado: aí a chave anterior fica
+// guardada com a data no nome.
+func (s *Service) Register(username, password string, substituir bool) (*PublicUser, string, error) {
 	if err := s.available(); err != nil {
 		return nil, "", err
 	}
@@ -591,6 +689,15 @@ func (s *Service) Register(username, password string) (*PublicUser, string, erro
 	}
 	if len(password) < 6 {
 		return nil, "", fmt.Errorf("senha deve ter pelo menos 6 caracteres")
+	}
+	s.trocaMu.Lock()
+	defer s.trocaMu.Unlock()
+	if !substituir {
+		if tem, err := s.temConta(); err != nil {
+			return nil, "", err
+		} else if tem {
+			return nil, "", ErrContaExiste
+		}
 	}
 	if _, err := s.EnsureServerID(); err != nil {
 		return nil, "", err
@@ -610,10 +717,6 @@ func (s *Service) Register(username, password string) (*PublicUser, string, erro
 	if err != nil {
 		return nil, "", err
 	}
-	if err := writePrivateKey(priv); err != nil {
-		return nil, "", fmt.Errorf("gravar chave privada: %w", err)
-	}
-
 	now := time.Now().UTC().Format(time.RFC3339)
 	id := newUUID()
 	doc := userDoc{
@@ -627,7 +730,7 @@ func (s *Service) Register(username, password string) (*PublicUser, string, erro
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}
-	if err := s.putUser(&doc); err != nil {
+	if err := s.trocaConta(&doc, priv); err != nil {
 		return nil, "", err
 	}
 	user := publicFromDoc(&doc)
