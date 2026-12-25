@@ -262,6 +262,7 @@ func runAgent(stop <-chan struct{}, headless bool) error {
 			return out
 		},
 	}
+	caHelper.PolicyCA = ca.PolicyCAFrom(ledgerEng)
 	sitesMgr.SetCertIssuer(caHelper)
 
 	// Trust user-space: NSS (Firefox/Brave) + NODE_EXTRA_CA_CERTS (Cursor/VS Code/Trae/Node) + bundle OpenSSL (Zed/curl).

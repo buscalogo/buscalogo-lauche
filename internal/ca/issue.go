@@ -36,7 +36,7 @@ type IssueRequest struct {
 // IssueResponse is returned by the registry.
 type IssueResponse struct {
 	Cert  string `json:"cert"`  // leaf PEM
-	Chain string `json:"chain"` // leaf + root PEM
+	Chain string `json:"chain"` // site + raiz, ou site + chave de emissão (Administração)
 }
 
 // CanonicalIssuePayload builds the bytes signed by the domain owner.
@@ -118,20 +118,43 @@ func GenerateLeafKeyAndCSR(dnsNames []string) (keyPEM, csrPEM []byte, err error)
 }
 
 // WriteLeafMaterial writes site.key, site.crt and site-chain.crt into certDir.
+// Os três são preparados à parte e só então trocados: uma falha na escrita não deixa a chave
+// nova ao lado do certificado antigo.
 func WriteLeafMaterial(certDir string, keyPEM, certPEM, chainPEM []byte) error {
 	if err := os.MkdirAll(certDir, 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(certDir, LeafKeyName), keyPEM, 0o600); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(certDir, LeafCertName), certPEM, 0o644); err != nil {
 		return err
 	}
 	if len(chainPEM) == 0 {
 		chainPEM = certPEM
 	}
-	return os.WriteFile(filepath.Join(certDir, ChainName), chainPEM, 0o644)
+	files := []struct {
+		name string
+		data []byte
+		mode os.FileMode
+	}{
+		{LeafKeyName, keyPEM, 0o600},
+		{LeafCertName, certPEM, 0o644},
+		{ChainName, chainPEM, 0o644},
+	}
+	defer func() {
+		for _, f := range files {
+			_ = os.Remove(filepath.Join(certDir, f.name+".novo"))
+		}
+	}()
+	for _, f := range files {
+		tmp := filepath.Join(certDir, f.name+".novo")
+		_ = os.Remove(tmp) // um resto antigo manteria as permissões dele
+		if err := os.WriteFile(tmp, f.data, f.mode); err != nil {
+			return err
+		}
+	}
+	for _, f := range files {
+		p := filepath.Join(certDir, f.name)
+		if err := os.Rename(p+".novo", p); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // NormalizeDomains cleans and validates .bl/.lo hosts.

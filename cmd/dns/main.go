@@ -167,8 +167,9 @@ func runClient(o clientOptions, stop <-chan struct{}) {
 	// rootCA pública: embutida no binário ou baixada de um registry. Sem chave de conta,
 	// este helper nunca pede certificado de site — só a raiz para confiar nos sites alheios.
 	caHelper := &ca.AgentHelper{
-		Cfg: cfg,
-		Buf: buf,
+		Cfg:      cfg,
+		Buf:      buf,
+		PolicyCA: ca.PolicyCAFrom(ledgerEng),
 		Resolve: func() []string {
 			var urls []string
 			seen := map[string]bool{}

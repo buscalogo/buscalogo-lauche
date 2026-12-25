@@ -33,6 +33,9 @@ type AgentHelper struct {
 	SignKey SigningKeyFunc
 	// FilterDomains optionally restricts SANs to domains the account owns in the ledger.
 	FilterDomains func(domains []string) []string
+	// PolicyCA devolve os endereços de certificados das regras assinadas. Vazio = descoberta
+	// de emissores na rede.
+	PolicyCA func() []string
 
 	mu   sync.RWMutex
 	root []byte
@@ -120,6 +123,10 @@ func (h *AgentHelper) EnsureRoot() ([]byte, error) {
 
 // ForceEnsureLeaf removes any local leaf and asks a registry to issue a new one.
 func (h *AgentHelper) ForceEnsureLeaf(domains []string, certDir string) error {
+	return h.forceEnsureLeaf(domains, certDir, EmbeddedRootsPEM())
+}
+
+func (h *AgentHelper) forceEnsureLeaf(domains []string, certDir string, base [][]byte) error {
 	// Se nenhum emissor responder, o certificado atual volta: perder todos os sites por causa de
 	// um pedido que falhou seria pior que ficar sem o nome novo.
 	names := []string{LeafCertName, LeafKeyName, ChainName}
@@ -128,7 +135,7 @@ func (h *AgentHelper) ForceEnsureLeaf(domains []string, certDir string) error {
 		_ = os.Remove(p + ".antes")
 		_ = os.Rename(p, p+".antes")
 	}
-	err := h.EnsureLeaf(domains, certDir)
+	err := h.ensureLeaf(domains, certDir, base)
 	for _, n := range names {
 		p := filepath.Join(certDir, n)
 		if err != nil {
@@ -145,6 +152,11 @@ func (h *AgentHelper) ForceEnsureLeaf(domains []string, certDir string) error {
 // EnsureLeaf issues (or reuses) a leaf cert covering domains into certDir.
 // Reuses only if the existing leaf is signed by the BuscaLogo root CA.
 func (h *AgentHelper) EnsureLeaf(domains []string, certDir string) error {
+	return h.ensureLeaf(domains, certDir, EmbeddedRootsPEM())
+}
+
+// ensureLeaf recebe as raízes de base (as embutidas, fora dos testes).
+func (h *AgentHelper) ensureLeaf(domains []string, certDir string, base [][]byte) error {
 	domains, err := NormalizeDomains(domains)
 	if err != nil {
 		return err
@@ -165,10 +177,13 @@ func (h *AgentHelper) EnsureLeaf(domains []string, certDir string) error {
 			renewBefore = d
 		}
 	}
+	if urls := h.policyURLs(); len(urls) > 0 {
+		return h.ensureLeafFromPolicy(urls, domains, certDir, base, renewBefore)
+	}
 	certPath := filepath.Join(certDir, LeafCertName)
 	keyPath := filepath.Join(certDir, LeafKeyName)
 	// Na troca de raiz valem a antiga e a nova: as embutidas mais a que estiver em cache.
-	rootPEM := bundlePEM(MergeRoots(h.RootPEM()))
+	rootPEM := bundlePEM(mergeRoots(base, h.RootPEM()))
 	if leafOK(certPath, keyPath, domains, renewBefore, rootPEM) {
 		return nil
 	}
@@ -230,6 +245,10 @@ func (h *AgentHelper) EnsureLeaf(domains []string, certDir string) error {
 }
 
 func (h *AgentHelper) issueBases() []string {
+	// Com endereço nas regras assinadas, ninguém mais é consultado.
+	if urls := h.policyURLs(); len(urls) > 0 {
+		return urls
+	}
 	var out []string
 	seen := map[string]bool{}
 	add := func(u string) {
