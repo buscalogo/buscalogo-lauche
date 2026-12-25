@@ -1,3 +1,9 @@
+// Package emissor é o lado do programa no registro de domínios .bl e .lo: pede a autorização de
+// um registro novo, consulta nomes e busca as emissões.
+//
+// O dono assina o pedido no computador dele; o emissor (a Administração) confere, assina por
+// cima e devolve. Ele nunca recebe chave privada de ninguém e não participa de mudanças de
+// endereço nem de transferências: essas dependem só do dono.
 package emissor
 
 import (
@@ -15,6 +21,14 @@ import (
 )
 
 var client = &http.Client{Timeout: 20 * time.Second}
+
+// Refusal é uma recusa explicada para a pessoa.
+type Refusal struct {
+	Code    int
+	Message string
+}
+
+func (r *Refusal) Error() string { return r.Message }
 
 // call tenta os endereços da política em ordem. Uma resposta do emissor, mesmo negativa, encerra.
 // Não precisa de HTTPS: a malha já cifra, e o que vale é a assinatura, conferida pelo ledger.
