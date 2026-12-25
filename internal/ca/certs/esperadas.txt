@@ -5,3 +5,6 @@
 
 # rootCA.pem — a original, de 01/08/2026
 d5eb2ebf7eb818c25ba2e2b9a87de75c2e9b033b462f8e27ec86eb82c9218dac
+
+# rootCA-2.pem — "BuscaLogo Root CA 2", de 25/12/2026, restrita a .bl e .lo, vale até 22/12/2036
+14a37e6a46fc4b795bb3a2ea4b66bd815982e60a0a1afdf09217347612372b34
