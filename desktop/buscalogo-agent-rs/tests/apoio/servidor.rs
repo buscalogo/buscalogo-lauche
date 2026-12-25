@@ -1,0 +1,245 @@
+//! Agent simulado: um servidor HTTP mínimo com as rotas que o app usa.
+//!
+//! É o único destino das operações que mudam alguma coisa. Guarda os pedidos
+//! recebidos, para os testes conferirem o que foi enviado.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+pub const ENDERECO: &str = "202:1111:2222:3333::1";
+pub const OUTRO: &str = "201:aaaa:bbbb:cccc::2";
+/// "Man" e "Mao" em base64: as chaves dos donos.
+const DONO: &str = "TWFu";
+const OUTRO_DONO: &str = "TWFv";
+pub const SESSAO: &str = "sessao-de-teste";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pedido {
+    pub metodo: String,
+    pub caminho: String,
+    pub corpo: Value,
+    pub cookie: String,
+}
+
+pub struct Estado {
+    pub conectado: bool,
+    pub dns: bool,
+    pub conta: bool,
+    pub cliente_leve: bool,
+    pub atualizacao: bool,
+    /// Responde este erro (código e corpo) às rotas que começam com o texto.
+    pub falhas: Vec<(&'static str, u16, String)>,
+    /// Demora antes de cada resposta.
+    pub demora: Duration,
+    pub dominios: Vec<Value>,
+    pub sites: Vec<Value>,
+    pub certificado: Vec<String>,
+    pub pedidos: Vec<Pedido>,
+}
+
+pub struct Servidor {
+    pub url: String,
+    estado: Arc<Mutex<Estado>>,
+}
+
+pub fn dominio(nome: &str, txt: &[&str]) -> Value {
+    json!({ "domain": nome, "owner": DONO, "aaaa": [ENDERECO], "txt": txt, "ttl": 300, "nonce": 1 })
+}
+
+impl Servidor {
+    /// Um Agent conectado, com conta e sem domínios.
+    #[allow(dead_code)]
+    pub fn novo() -> Self {
+        Self::em("127.0.0.1:0")
+    }
+
+    pub fn em(endereco: &str) -> Self {
+        let ouvinte = TcpListener::bind(endereco).unwrap();
+        let url = format!("http://{}", ouvinte.local_addr().unwrap());
+        let alheio =
+            json!({ "domain": "ocupado.bl", "owner": OUTRO_DONO, "aaaa": [OUTRO], "ttl": 300, "nonce": 0 });
+        let estado = Arc::new(Mutex::new(Estado {
+            conectado: true,
+            dns: true,
+            conta: true,
+            cliente_leve: false,
+            atualizacao: false,
+            falhas: Vec::new(),
+            demora: Duration::ZERO,
+            dominios: vec![alheio],
+            sites: Vec::new(),
+            certificado: Vec::new(),
+            pedidos: Vec::new(),
+        }));
+        let compartilhado = estado.clone();
+        std::thread::spawn(move || {
+            for conexao in ouvinte.incoming().flatten() {
+                let estado = compartilhado.clone();
+                std::thread::spawn(move || atender(conexao, &estado));
+            }
+        });
+        Self { url, estado }
+    }
+
+    pub fn estado(&self) -> MutexGuard<'_, Estado> {
+        self.estado.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Só os pedidos que mudam algo, na ordem.
+    #[allow(dead_code)]
+    pub fn mudancas(&self) -> Vec<Pedido> {
+        self.estado().pedidos.iter().filter(|p| p.metodo != "GET").cloned().collect()
+    }
+}
+
+fn atender(conexao: TcpStream, estado: &Mutex<Estado>) -> Option<()> {
+    let mut leitor = BufReader::new(conexao.try_clone().ok()?);
+    let mut linha = String::new();
+    leitor.read_line(&mut linha).ok()?;
+    let mut partes = linha.split_whitespace().map(str::to_owned);
+    let (metodo, caminho) = (partes.next()?, partes.next()?);
+    let (mut tamanho, mut cookie) = (0, String::new());
+    loop {
+        let mut cabecalho = String::new();
+        leitor.read_line(&mut cabecalho).ok()?;
+        let Some((nome, valor)) = cabecalho.trim().split_once(':') else { break };
+        match nome.to_ascii_lowercase().as_str() {
+            "content-length" => tamanho = valor.trim().parse().ok()?,
+            "cookie" => cookie = valor.trim().to_owned(),
+            _ => {}
+        }
+    }
+    let mut corpo = vec![0; tamanho];
+    leitor.read_exact(&mut corpo).ok()?;
+    let corpo = serde_json::from_slice(&corpo).unwrap_or(Value::Null);
+    let pedido = Pedido { metodo, caminho, corpo, cookie };
+
+    let demora = estado.lock().unwrap_or_else(PoisonError::into_inner).demora;
+    std::thread::sleep(demora);
+    let mut estado = estado.lock().unwrap_or_else(PoisonError::into_inner);
+    estado.pedidos.push(pedido.clone());
+    let falha = estado.falhas.iter().find(|(rota, ..)| pedido.caminho.starts_with(rota)).cloned();
+    let (codigo, resposta) = match falha {
+        Some((_, codigo, texto)) => (codigo, texto),
+        None => {
+            let (codigo, valor) = responder(&mut estado, &pedido);
+            (codigo, valor.to_string())
+        }
+    };
+    let sessao = if pedido.caminho == "/api/account/me" && estado.conta && !estado.cliente_leve {
+        format!("Set-Cookie: bl_account_session={SESSAO}; Path=/; HttpOnly\r\n")
+    } else {
+        String::new()
+    };
+    drop(estado);
+    let mut conexao = conexao;
+    write!(
+        conexao,
+        "HTTP/1.1 {codigo} X\r\nContent-Type: application/json\r\n{sessao}Content-Length: {}\r\nConnection: close\r\n\r\n{resposta}",
+        resposta.len()
+    )
+    .ok()
+}
+
+fn erro(codigo: u16, texto: &str) -> (u16, Value) {
+    (codigo, json!({ "error": texto }))
+}
+
+fn responder(e: &mut Estado, p: &Pedido) -> (u16, Value) {
+    let servico = |ligado| json!({ "state": if ligado { "running" } else { "stopped" }, "pid": 10 });
+    let assinado = p.cookie == format!("bl_account_session={SESSAO}") && e.conta;
+    let caminho = p.caminho.as_str();
+    match (p.metodo.as_str(), caminho) {
+        ("GET", "/api/status") => (
+            200,
+            json!({
+                "node": { "name": "BuscaLogo Node" }, "version": "0.1.30",
+                "profile": if e.cliente_leve { "dns" } else { "" },
+                "dns_mode": if e.dns { "system" } else { "local" },
+                "services": { "coredns": servico(e.dns), "yggdrasil": servico(true), "couchdb": servico(true) },
+                "system": { "platform": "linux", "uses_buscalogo_dns": e.dns },
+                "config": {
+                    "api": { "listen": "127.0.0.1:9970" }, "web": { "port": 80, "tls": { "port": 443 } },
+                    "couchdb": { "port": 5984, "admin_password": "nao-deve-ser-lida" },
+                    "registry": { "listen_port": 0 }, "sites": e.sites,
+                },
+            }),
+        ),
+        ("GET", "/api/yggdrasil/info") => {
+            let vizinhos: Vec<Value> =
+                (0..7).map(|i| json!({ "uptime": if e.conectado { i } else { 0 } })).collect();
+            (
+                200,
+                json!({ "ok": true, "info": { "reachable": true, "self": { "address": ENDERECO }, "peers": vizinhos } }),
+            )
+        }
+        ("GET", "/api/account/me") if e.cliente_leve => {
+            (200, json!({ "ok": true, "account_disabled": true }))
+        }
+        ("GET", "/api/account/me") => {
+            let usuario = json!({ "username": "ana", "displayName": "Ana", "publicKey": "4d616e" });
+            (
+                200,
+                json!({ "ok": true, "has_account": true, "logged_in": e.conta, "user": if e.conta { usuario } else { Value::Null } }),
+            )
+        }
+        ("GET", "/api/update/status") => {
+            let nova = if e.atualizacao { "0.1.31" } else { "0.1.30" };
+            (200, json!({ "current": "0.1.30", "latest": nova, "available": e.atualizacao, "state": "idle" }))
+        }
+        ("GET", "/api/ca/status") => (200, json!({ "leaf_ca_signed": true, "leaf_dns": e.certificado })),
+        ("GET", "/api/sites") => {
+            (200, json!({ "sites": if e.sites.is_empty() { Value::Null } else { json!(e.sites) } }))
+        }
+        ("GET", "/api/registry") => (200, json!({ "ok": true, "domains": e.dominios })),
+        ("GET", _) if caminho.starts_with("/api/dominios/consulta?nome=") => {
+            let nome = caminho.rsplit('=').next().unwrap_or_default();
+            let situacao = match nome {
+                _ if nome.contains('%') => "invalido",
+                "banco.bl" => "reservado",
+                _ if e.dominios.iter().any(|d| d["domain"] == nome) => "registrado",
+                _ => "livre",
+            };
+            (200, json!({ "dominio": nome, "situacao": situacao }))
+        }
+        ("POST", "/api/registry/register") if !assinado => erro(401, "faça login"),
+        ("POST", "/api/registry/register") => {
+            let nome = p.corpo["domain"].as_str().unwrap_or_default();
+            if e.dominios.iter().any(|d| d["domain"] == nome) {
+                return erro(400, &format!("{nome} já tem dono"));
+            }
+            let novo = dominio(nome, &[]);
+            e.dominios.push(novo.clone());
+            (200, json!({ "ok": true, "record": novo }))
+        }
+        ("POST", _) if caminho.starts_with("/api/registry/") && caminho.ends_with("/update") => {
+            if !assinado {
+                return erro(401, "faça login");
+            }
+            let nome = caminho.split('/').nth(3).unwrap_or_default();
+            let Some(d) = e.dominios.iter_mut().find(|d| d["domain"] == nome) else {
+                return erro(400, "domínio não registrado");
+            };
+            for campo in ["aaaa", "txt", "ttl"] {
+                d[campo] = p.corpo[campo].clone();
+            }
+            d["nonce"] = json!(d["nonce"].as_u64().unwrap_or(0) + 1);
+            (200, json!({ "ok": true, "record": d }))
+        }
+        ("POST", "/api/sites") => {
+            e.sites.retain(|s| s["host"] != p.corpo["host"]);
+            e.sites.push(p.corpo.clone());
+            (200, json!({ "ok": true }))
+        }
+        ("DELETE", _) if caminho.starts_with("/api/sites/") => {
+            let nome = caminho.rsplit('/').next().unwrap_or_default();
+            e.sites.retain(|s| s["host"] != nome);
+            (200, json!({ "ok": true }))
+        }
+        _ => erro(404, "rota desconhecida"),
+    }
+}

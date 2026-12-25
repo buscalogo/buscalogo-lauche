@@ -1,0 +1,221 @@
+//! Respostas da API local, só com os campos que o app usa.
+//!
+//! O `/api/status` traz a configuração inteira, inclusive senhas de serviços
+//! internos. O que não está aqui é descartado na leitura.
+
+use serde::{Deserialize, Deserializer};
+
+/// Listas vazias chegam do Go como `null`.
+fn nullable<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Status {
+    pub version: String,
+    /// "system" quando o computador usa o DNS do BuscaLogo.
+    pub dns_mode: String,
+    /// "dns" no cliente leve; vazio no Agent completo.
+    pub profile: String,
+    pub services: Services,
+    pub system: System,
+    pub config: Settings,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Services {
+    pub coredns: ServiceState,
+    pub yggdrasil: ServiceState,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ServiceState {
+    pub state: String,
+}
+
+impl ServiceState {
+    pub fn running(&self) -> bool {
+        self.state == "running"
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct System {
+    pub uses_buscalogo_dns: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Settings {
+    pub api: ApiSettings,
+    pub web: WebSettings,
+    pub couchdb: PortSetting,
+    pub registry: RegistrySettings,
+    #[serde(deserialize_with = "nullable")]
+    pub sites: Vec<SiteEntry>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ApiSettings {
+    pub listen: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct WebSettings {
+    pub port: u16,
+    pub tls: PortSetting,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PortSetting {
+    pub port: u16,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RegistrySettings {
+    pub listen_port: u16,
+}
+
+/// Um site publicado por este computador.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SiteEntry {
+    pub host: String,
+    /// "proxy" ou "static".
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub upstream: String,
+    pub enabled: bool,
+}
+
+#[derive(Deserialize)]
+pub(super) struct SiteList {
+    #[serde(default, deserialize_with = "nullable")]
+    pub sites: Vec<SiteEntry>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct MeshReply {
+    pub info: Mesh,
+}
+
+/// A conexão com a rede.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Mesh {
+    pub reachable: bool,
+    #[serde(rename = "self", deserialize_with = "nullable")]
+    pub own: MeshSelf,
+    #[serde(deserialize_with = "nullable")]
+    pub peers: Vec<MeshPeer>,
+}
+
+impl Mesh {
+    /// Vizinhos com conexão de pé.
+    pub fn connected(&self) -> usize {
+        self.peers.iter().filter(|p| p.uptime > 0.0).count()
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct MeshSelf {
+    pub address: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct MeshPeer {
+    pub uptime: f64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Account {
+    pub has_account: bool,
+    pub logged_in: bool,
+    /// O cliente leve não tem conta.
+    pub account_disabled: bool,
+    #[serde(deserialize_with = "nullable")]
+    pub user: User,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct User {
+    pub username: String,
+    /// Chave pública em hexadecimal.
+    #[serde(rename = "publicKey")]
+    pub public_key: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Update {
+    pub latest: String,
+    pub available: bool,
+    /// idle, checking, downloading, ready, installing, done ou error.
+    pub state: String,
+}
+
+/// O registro de um domínio, como a rede o conhece.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct DomainRecord {
+    pub domain: String,
+    /// Chave pública do dono, em base64.
+    pub owner: String,
+    #[serde(deserialize_with = "nullable")]
+    pub aaaa: Vec<String>,
+    #[serde(deserialize_with = "nullable")]
+    pub a: Vec<String>,
+    #[serde(deserialize_with = "nullable")]
+    pub txt: Vec<String>,
+    pub ttl: i64,
+    /// Sobe a cada mudança.
+    pub nonce: u64,
+}
+
+#[derive(Deserialize)]
+pub(super) struct RegistryList {
+    #[serde(default, deserialize_with = "nullable")]
+    pub domains: Vec<DomainRecord>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct RegisterReply {
+    #[serde(default, deserialize_with = "nullable")]
+    pub record: DomainRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Certificate {
+    /// Assinado pela raiz do BuscaLogo.
+    pub leaf_ca_signed: bool,
+    #[serde(deserialize_with = "nullable")]
+    pub leaf_dns: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct LookupReply {
+    pub situacao: Availability,
+}
+
+/// A situação de um nome.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Availability {
+    Livre,
+    Registrado,
+    Reservado,
+    Invalido,
+}

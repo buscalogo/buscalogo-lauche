@@ -1,0 +1,399 @@
+//! Cliente da API local do Agent.
+//!
+//! Bloqueante de propósito: só é chamado por threads de trabalho, nunca pela
+//! thread da interface. Usa as mesmas rotas do painel HTML, que o Agent abre
+//! para programas deste computador.
+
+pub mod models;
+
+use std::fmt;
+use std::time::Duration;
+
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use ureq::Agent;
+use ureq::http::{Response, Uri};
+
+use models::{
+    Account, Availability, Certificate, DomainRecord, LookupReply, Mesh, MeshReply, RegisterReply,
+    RegistryList, SiteEntry, SiteList, Status, Update,
+};
+
+/// Consultas respondidas pelo próprio computador.
+const QUICK: Duration = Duration::from_secs(10);
+/// Pedidos que passam pelo registro de domínios, na rede.
+const SLOW: Duration = Duration::from_secs(60);
+/// Maior resposta aceita: a lista de domínios cresce com a rede.
+const MAX_BODY: u64 = 32 * 1024 * 1024;
+/// Cookie da sessão da conta.
+const SESSION_COOKIE: &str = "bl_account_session";
+
+const GENERIC: &str = "O Agent não conseguiu concluir o pedido. Tente de novo.";
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ApiError {
+    /// Ninguém atende no endereço do Agent.
+    Offline,
+    /// O Agent aceitou a conexão, mas não respondeu a tempo.
+    Timeout,
+    /// O Agent recusou, com uma explicação já em linguagem comum.
+    Refused(String),
+    /// A resposta não é a de um Agent.
+    Unexpected,
+    /// É preciso entrar na conta.
+    LoginRequired,
+    /// O domínio mudou depois de ter sido carregado.
+    Changed,
+}
+
+impl fmt::Display for ApiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Offline => "O Agent não está em execução.",
+            Self::Timeout => {
+                "O Agent demorou demais para responder. Espere um pouco e confira antes de tentar de novo."
+            }
+            Self::Refused(text) => text,
+            Self::Unexpected => {
+                "A resposta não foi a esperada. Veja se o BuscaLogo Agent deste computador está atualizado."
+            }
+            Self::LoginRequired => "Entre na sua conta no painel completo e tente de novo.",
+            Self::Changed => "Este domínio mudou em outro lugar. Confira e salve de novo.",
+        })
+    }
+}
+
+impl From<ureq::Error> for ApiError {
+    fn from(e: ureq::Error) -> Self {
+        eprintln!("API local: {e}");
+        match e {
+            ureq::Error::Timeout(_) => Self::Timeout,
+            ureq::Error::Io(_) | ureq::Error::ConnectionFailed | ureq::Error::HostNotFound => Self::Offline,
+            _ => Self::Unexpected,
+        }
+    }
+}
+
+type Result<T> = std::result::Result<T, ApiError>;
+
+/// Traduz a explicação do Agent. O que tiver cara de mensagem técnica vira
+/// uma frase genérica; o original vai para o terminal.
+fn explain(code: u16, raw: &str) -> ApiError {
+    const KNOWN: [(&str, &str); 9] = [
+        ("já registrado", "Esse nome já tem dono."),
+        ("não é o dono", "Esse domínio não é seu."),
+        ("rate limit", "Você já registrou muitos nomes na última hora. Espere um pouco e tente de novo."),
+        ("sem AAAA", "Este computador ainda não entrou na rede BuscaLogo. Espere um pouco e tente de novo."),
+        ("domínio inválido", "Use só letras sem acento, números e hífen."),
+        ("não registrado", "Esse domínio não está registrado."),
+        ("sem autorização do emissor", "O registro de domínios não autorizou esse nome."),
+        ("conta indisponível", "Este programa não registra domínios."),
+        ("registry desabilitado", "O registro de domínios está desligado neste computador."),
+    ];
+    const TECHNICAL: [&str; 14] =
+        ["{", "}", "<", "://", "/", "dial", "tcp", "json", "JSON", "EOF", "want ", "panic", "context", "\n"];
+    let raw = raw.trim();
+    if raw.contains("nonce inválido") {
+        return ApiError::Changed;
+    }
+    if code == 401 || raw.contains("faça login") {
+        return ApiError::LoginRequired;
+    }
+    if let Some((_, text)) = KNOWN.iter().find(|(part, _)| raw.contains(part)) {
+        return ApiError::Refused((*text).to_owned());
+    }
+    if raw.is_empty() || raw.chars().count() > 200 || TECHNICAL.iter().any(|t| raw.contains(t)) {
+        eprintln!("API local: erro {code}: {raw}");
+        return ApiError::Refused(GENERIC.to_owned());
+    }
+    ApiError::Refused(sentence(raw))
+}
+
+/// Primeira letra maiúscula, exceto em um nome como `loja.bl`, e ponto final.
+fn sentence(text: &str) -> String {
+    let mut out = text.to_owned();
+    let first = text.split_whitespace().next().unwrap_or_default();
+    if !first.trim_end_matches('.').contains('.') {
+        let mut chars = text.chars();
+        out = chars.next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+        out.push_str(chars.as_str());
+    }
+    if !out.ends_with(['.', '!', '?', '…']) {
+        out.push('.');
+    }
+    out
+}
+
+/// Escapa um trecho de URL.
+fn encode(text: &str) -> String {
+    text.bytes().fold(String::new(), |mut out, b| {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+        out
+    })
+}
+
+/// Sessão da conta. Sem `Debug`, para nunca aparecer em log.
+struct Session(String);
+
+/// A conta e, se houver, a sessão que assina os pedidos.
+struct Identity {
+    account: Account,
+    session: Option<Session>,
+}
+
+pub struct Client {
+    base: String,
+    agent: Agent,
+}
+
+/// Aceita só `http://` com endereço deste computador.
+pub fn normalize_base(input: &str) -> std::result::Result<String, String> {
+    let input = input.trim().trim_end_matches('/');
+    let uri: Option<Uri> = input.parse().ok();
+    let host = uri.as_ref().and_then(Uri::host).map(|h| h.trim_matches(['[', ']']).to_owned());
+    let local = host
+        .is_some_and(|h| h == "localhost" || h.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()));
+    let root = uri.as_ref().is_some_and(|u| matches!(u.path(), "" | "/") && u.query().is_none());
+    if !local || !root || !input.starts_with("http://") {
+        return Err(format!(
+            "endereço inválido: {input} (use um endereço deste computador, como http://127.0.0.1:9970)"
+        ));
+    }
+    Ok(input.to_owned())
+}
+
+impl Client {
+    /// `base` já normalizado por [`normalize_base`].
+    pub fn new(base: String) -> Self {
+        let agent = Agent::config_builder()
+            .http_status_as_error(false)
+            // Um proxy do sistema não alcança este computador.
+            .proxy(None)
+            .max_redirects(0)
+            // Sem conexões guardadas: um Agent reiniciado as deixaria mortas.
+            .max_idle_connections(0)
+            .build();
+        Self { base, agent: agent.into() }
+    }
+
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
+    fn read<T: DeserializeOwned>(mut response: Response<ureq::Body>) -> Result<T> {
+        let code = response.status().as_u16();
+        let body = response.body_mut().with_config().limit(MAX_BODY).read_to_vec()?;
+        if !(200..300).contains(&code) {
+            let error = serde_json::from_slice::<Value>(&body).ok();
+            let text = error.as_ref().and_then(|v| v["error"].as_str()).unwrap_or_default();
+            return Err(explain(code, text));
+        }
+        serde_json::from_slice(&body).map_err(|e| {
+            eprintln!("API local: resposta ilegível: {e}");
+            ApiError::Unexpected
+        })
+    }
+
+    fn get<T: DeserializeOwned>(&self, path: &str, timeout: Duration) -> Result<T> {
+        let request = self.agent.get(format!("{}{path}", self.base));
+        Self::read(request.config().timeout_global(Some(timeout)).build().call()?)
+    }
+
+    fn post<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &Value,
+        session: Option<&Session>,
+        timeout: Duration,
+    ) -> Result<T> {
+        let mut request = self.agent.post(format!("{}{path}", self.base));
+        if let Some(Session(token)) = session {
+            request = request.header("Cookie", format!("{SESSION_COOKIE}={token}"));
+        }
+        Self::read(request.config().timeout_global(Some(timeout)).build().send_json(body)?)
+    }
+
+    // ----------------------------------------------------------- consultas
+
+    pub fn status(&self) -> Result<Status> {
+        let status: Status = self.get("/api/status", QUICK)?;
+        // Outro programa nessa porta também poderia responder JSON.
+        if status.version.is_empty() { Err(ApiError::Unexpected) } else { Ok(status) }
+    }
+
+    pub fn mesh(&self) -> Result<Mesh> {
+        self.get::<MeshReply>("/api/yggdrasil/info", QUICK).map(|r| r.info)
+    }
+
+    pub fn update(&self) -> Result<Update> {
+        self.get("/api/update/status", QUICK)
+    }
+
+    pub fn account(&self) -> Result<Account> {
+        self.identity().map(|i| i.account)
+    }
+
+    /// O Agent entrega o cookie da sessão aberta junto com os dados da conta.
+    fn identity(&self) -> Result<Identity> {
+        let request = self.agent.get(format!("{}/api/account/me", self.base));
+        let response = request.config().timeout_global(Some(QUICK)).build().call()?;
+        let session = response
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .filter_map(|v| v.split(';').next()?.trim().strip_prefix(SESSION_COOKIE)?.strip_prefix('='))
+            .find(|v| !v.is_empty())
+            .map(|v| Session(v.to_owned()));
+        Ok(Identity { account: Self::read(response)?, session })
+    }
+
+    /// Todos os domínios da rede que este computador conhece.
+    pub fn domains(&self) -> Result<Vec<DomainRecord>> {
+        self.get::<RegistryList>("/api/registry", QUICK).map(|r| r.domains)
+    }
+
+    pub fn sites(&self) -> Result<Vec<SiteEntry>> {
+        self.get::<SiteList>("/api/sites", QUICK).map(|r| r.sites)
+    }
+
+    pub fn certificate(&self) -> Result<Certificate> {
+        self.get("/api/ca/status", QUICK)
+    }
+
+    /// Pergunta ao registro de domínios a situação de um nome.
+    pub fn lookup(&self, domain: &str) -> Result<Availability> {
+        let path = format!("/api/dominios/consulta?nome={}", encode(domain));
+        self.get::<LookupReply>(&path, SLOW).map(|r| r.situacao)
+    }
+
+    // ------------------------------------------------------------ mudanças
+
+    fn signer(&self) -> Result<(Account, Session)> {
+        let Identity { account, session } = self.identity()?;
+        match session {
+            Some(session) if account.logged_in => Ok((account, session)),
+            _ => Err(ApiError::LoginRequired),
+        }
+    }
+
+    /// Registra o nome, apontado para este computador.
+    pub fn register(&self, domain: &str) -> Result<()> {
+        let (account, session) = self.signer()?;
+        let body = json!({ "domain": domain });
+        let reply: RegisterReply = self.post("/api/registry/register", &body, Some(&session), SLOW)?;
+        // O emissor devolve o registro original a quem já foi dono; depois de
+        // uma transferência ele não vale mais.
+        if owns(&account, &reply.record) {
+            Ok(())
+        } else {
+            Err(ApiError::Refused(format!("{domain} já tem dono.")))
+        }
+    }
+
+    /// Confere se o domínio continua como foi carregado.
+    pub fn check_version(&self, record: &DomainRecord) -> Result<()> {
+        let now = self.domains()?.into_iter().find(|d| d.domain == record.domain);
+        match now {
+            Some(d) if d.nonce == record.nonce && d.owner == record.owner => Ok(()),
+            _ => Err(ApiError::Changed),
+        }
+    }
+
+    /// Troca endereços e subdomínios do domínio com uma só assinatura.
+    pub fn save_dns(&self, record: &DomainRecord) -> Result<()> {
+        let (_, session) = self.signer()?;
+        let body = json!({
+            "domain": record.domain,
+            "aaaa": record.aaaa,
+            "a": record.a,
+            "txt": record.txt,
+            "ttl": record.ttl,
+        });
+        let path = format!("/api/registry/{}/update", encode(&record.domain));
+        self.post::<Value>(&path, &body, Some(&session), SLOW).map(drop)
+    }
+
+    /// Cria ou troca o programa que atende um endereço.
+    pub fn save_proxy(&self, host: &str, target: &str, enabled: bool) -> Result<()> {
+        let body = json!({ "host": host, "type": "proxy", "upstream": target, "enabled": enabled });
+        self.post::<Value>("/api/sites", &body, None, SLOW).map(drop)
+    }
+
+    pub fn remove_site(&self, host: &str) -> Result<()> {
+        let request = self.agent.delete(format!("{}/api/sites/{}", self.base, encode(host)));
+        Self::read::<Value>(request.config().timeout_global(Some(SLOW)).build().call()?).map(drop)
+    }
+}
+
+/// O registro pertence à conta? A conta guarda a chave em hexadecimal, e o
+/// registro, em base64.
+pub fn owns(account: &Account, record: &DomainRecord) -> bool {
+    let key = &account.user.public_key;
+    !key.is_empty() && hex_to_base64(key).is_some_and(|k| k == record.owner)
+}
+
+fn hex_to_base64(hex: &str) -> Option<String> {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    if !hex.is_ascii() || !hex.len().is_multiple_of(2) {
+        return None;
+    }
+    let bytes: Option<Vec<u8>> =
+        (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok()).collect();
+    let mut out = String::new();
+    for chunk in bytes?.chunks(3) {
+        let n = chunk.iter().fold(0u32, |n, b| n << 8 | u32::from(*b)) << (8 * (3 - chunk.len()));
+        for i in 0..4 {
+            let c = TABLE[(n >> (18 - 6 * i) & 63) as usize] as char;
+            out.push(if i <= chunk.len() { c } else { '=' });
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn so_aceita_o_agent_deste_computador() {
+        assert_eq!(normalize_base(" http://127.0.0.1:9970/ ").unwrap(), "http://127.0.0.1:9970");
+        assert!(normalize_base("http://localhost:1234").is_ok());
+        assert!(normalize_base("http://[::1]:1234").is_ok());
+        for bad in
+            ["", "127.0.0.1:9970", "https://127.0.0.1:9970", "http://192.168.0.2:9970", "http://127.0.0.1/x"]
+        {
+            assert!(normalize_base(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn converte_a_chave() {
+        assert_eq!(hex_to_base64("4d616e").as_deref(), Some("TWFu"));
+        assert_eq!(hex_to_base64("4d61").as_deref(), Some("TWE="));
+        assert_eq!(hex_to_base64("4d").as_deref(), Some("TQ=="));
+        assert_eq!(hex_to_base64("4"), None);
+        assert_eq!(hex_to_base64("zz"), None);
+        assert_eq!(hex_to_base64("éé"), None);
+    }
+
+    #[test]
+    fn mensagem_tecnica_nao_chega_na_tela() {
+        let text = |code, raw| explain(code, raw).to_string();
+        assert_eq!(text(500, "dial tcp [200::1]:80: i/o timeout"), GENERIC);
+        assert_eq!(text(400, r#"{"x":1}"#), GENERIC);
+        assert_eq!(text(502, ""), GENERIC);
+        assert_eq!(text(400, "padaria.bl já tem dono"), "padaria.bl já tem dono.");
+        assert_eq!(text(400, "domínio já registrado (First-Valid-Wins)"), "Esse nome já tem dono.");
+        assert_eq!(explain(400, "nonce inválido: want 2 got 3"), ApiError::Changed);
+        assert_eq!(explain(401, "faça login"), ApiError::LoginRequired);
+        assert_eq!(
+            text(502, "o registro de domínios está fora do ar; tente mais tarde"),
+            "O registro de domínios está fora do ar; tente mais tarde."
+        );
+    }
+}
