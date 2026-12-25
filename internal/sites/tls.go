@@ -1,6 +1,7 @@
 package sites
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -283,68 +284,108 @@ func uniqueStrings(in []string) []string {
 	return out
 }
 
-func (m *Manager) startTLS() {
+// loadCert carrega o par do disco para as próximas conexões e informa se ele mudou. Quem chama
+// segura materialMu.
+func (m *Manager) loadCert(certFile, keyFile string) (mudou bool, err error) {
+	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		return false, err
+	}
+	antes := m.certAtual.Swap(&cert)
+	return antes == nil || !bytes.Equal(antes.Certificate[0], cert.Certificate[0]), nil
+}
+
+// tlsPortConfigured é a porta HTTPS pedida na configuração.
+func (m *Manager) tlsPortConfigured() int {
+	if p := m.cfg.Web.TLS.Port; p != 0 {
+		return p
+	}
+	return 443
+}
+
+func (m *Manager) httpsNaPortaConfigurada() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.tlsRunning && m.tlsPort == m.tlsPortConfigured()
+}
+
+// prepareCert deixa em certAtual o certificado a servir. atual = false: a partida já foi
+// substituída enquanto esperava a vez.
+func (m *Manager) prepareCert(partida uint64) (atual bool, err error) {
+	m.materialMu.Lock()
+	defer m.materialMu.Unlock()
+	if !m.daPartida(partida, func() {}) {
+		return false, nil
+	}
+	certFile, keyFile, err := m.ensureTLSMaterial()
+	if err != nil {
+		return true, err
+	}
+	if _, err := m.loadCert(certFile, keyFile); err != nil {
+		return true, fmt.Errorf("carregar cert TLS: %w", err)
+	}
+	return true, nil
+}
+
+func (m *Manager) startTLS(partida uint64) {
 	if !m.cfg.Web.TLS.Enabled || m.cfg.Web.TLS.Mode == "off" {
 		m.buf.Infof("sites", "HTTPS desabilitado (web.tls.enabled=false)")
 		return
 	}
-	certFile, keyFile, err := m.ensureTLSMaterial()
-	if err != nil {
-		m.mu.Lock()
-		m.tlsRunning = false
-		m.tlsError = err.Error()
-		m.mu.Unlock()
-		m.buf.Warnf("sites", "HTTPS: %v", err)
+	atual, err := m.prepareCert(partida)
+	if !atual {
 		return
 	}
-	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
 	if err != nil {
-		m.mu.Lock()
-		m.tlsRunning = false
-		m.tlsError = err.Error()
-		m.mu.Unlock()
-		m.buf.Errorf("sites", "carregar cert TLS: %v", err)
+		if m.daPartida(partida, func() {
+			m.tlsRunning = false
+			m.tlsError = err.Error()
+		}) {
+			m.buf.Warnf("sites", "HTTPS: %v", err)
+		}
 		return
 	}
 
-	port := m.cfg.Web.TLS.Port
-	if port == 0 {
-		port = 443
-	}
-	if m.tryListenTLS(port, cert, false) {
+	port := m.tlsPortConfigured()
+	if m.tryListenTLS(partida, port, false) {
 		return
 	}
 	if port == 443 {
-		m.tryListenTLS(8443, cert, true)
+		m.tryListenTLS(partida, 8443, true)
 	}
 }
 
-func (m *Manager) tryListenTLS(port int, cert tls.Certificate, fallback bool) bool {
+// tryListenTLS devolve false só quando nenhuma porta abriu.
+func (m *Manager) tryListenTLS(partida uint64, port int, fallback bool) bool {
 	tlsCfg := &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		MinVersion:   tls.VersionTLS12,
-		NextProtos:   []string{"h2", "http/1.1"},
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+			return m.certAtual.Load(), nil
+		},
+		MinVersion: tls.VersionTLS12,
+		NextProtos: []string{"h2", "http/1.1"},
 	}
 	handler := m.Handler()
 	for _, addr := range m.listenAddrs(port) {
-		ln, err := net.Listen("tcp", addr)
-		if err != nil {
-			m.buf.Warnf("sites", "bind TLS %s: %v", addr, err)
-			continue
-		}
-		ln = tls.NewListener(ln, tlsCfg)
 		srv := &http.Server{
 			Handler:           handler,
 			ReadHeaderTimeout: 10 * time.Second,
 			TLSConfig:         tlsCfg,
 		}
-		m.mu.Lock()
-		m.srvTLS = srv
-		m.tlsPort = port
-		m.tlsRunning = true
-		m.tlsError = ""
-		mode := m.tlsMode
-		m.mu.Unlock()
+		var mode string
+		ln, atual, err := m.listen(partida, addr, func(ln net.Listener) {
+			m.https = escuta{srv, ln}
+			m.tlsPort = port
+			m.tlsRunning = true
+			m.tlsError = ""
+			mode = m.tlsMode
+		})
+		if !atual {
+			return true
+		}
+		if err != nil {
+			m.buf.Warnf("sites", "bind TLS %s: %v", addr, err)
+			continue
+		}
 
 		if fallback {
 			m.buf.Warnf("sites", "HTTPS em %s (fallback — :443 indisponível; mode=%s)", addr, mode)
@@ -352,21 +393,23 @@ func (m *Manager) tryListenTLS(port int, cert tls.Certificate, fallback bool) bo
 			m.buf.Infof("sites", "HTTPS em %s (mode=%s)", addr, mode)
 		}
 
-		err = srv.Serve(ln)
-		m.mu.Lock()
-		m.tlsRunning = false
-		if err != nil && err != http.ErrServerClosed {
-			m.tlsError = err.Error()
-			m.buf.Errorf("sites", "HTTPS em %s: %v", addr, err)
-		}
-		m.mu.Unlock()
+		err = srv.Serve(tls.NewListener(ln, tlsCfg))
+		m.daPartida(partida, func() {
+			m.tlsRunning = false
+			if err != nil && err != http.ErrServerClosed {
+				m.tlsError = err.Error()
+				m.buf.Errorf("sites", "HTTPS em %s: %v", addr, err)
+			}
+		})
 		return true
 	}
 	msg := fmt.Sprintf("não foi possível abrir HTTPS :%d (ocupada ou sem permissão)", port)
-	m.mu.Lock()
-	m.tlsRunning = false
-	m.tlsError = msg
-	m.mu.Unlock()
+	if !m.daPartida(partida, func() {
+		m.tlsRunning = false
+		m.tlsError = msg
+	}) {
+		return true
+	}
 	m.buf.Errorf("sites", "%s", msg)
 	return false
 }

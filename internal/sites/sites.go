@@ -2,6 +2,7 @@ package sites
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"buscalogo-agent/internal/config"
@@ -45,8 +47,8 @@ type Manager struct {
 	cfg          *config.Config
 	buf          *logx.Buffer
 	issuer       CertIssuer
-	srv          *http.Server
-	srvTLS       *http.Server
+	web          escuta
+	https        escuta
 	mu           sync.RWMutex
 	sites        []Site
 	proxies      map[string]*httputil.ReverseProxy
@@ -58,6 +60,32 @@ type Manager struct {
 	tlsRunning   bool
 	tlsError     string
 	tlsMode      string
+
+	ligado  bool
+	partida uint64 // muda a cada Start e Stop: quem ficou de uma partida anterior desiste
+
+	cicloMu    sync.Mutex // Start, Stop e Restart, um por vez
+	materialMu sync.Mutex // pedir, gravar e carregar o certificado, um por vez
+
+	// certAtual é o certificado entregue em cada conexão: trocá-lo não exige fechar a porta.
+	certAtual atomic.Pointer[tls.Certificate]
+}
+
+// escuta é um servidor no ar com a porta que ele ocupa.
+type escuta struct {
+	srv *http.Server
+	ln  net.Listener
+}
+
+// fecha solta a porta na hora e dá às conexões abertas até o fim de ctx.
+func (e escuta) fecha(ctx context.Context) error {
+	if e.srv == nil {
+		return nil
+	}
+	err := e.srv.Shutdown(ctx)
+	// Se o Serve ainda não tinha começado, o Shutdown não conhece a porta.
+	_ = e.ln.Close()
+	return err
 }
 
 func New(cfg *config.Config, buf *logx.Buffer) *Manager {
@@ -86,7 +114,8 @@ func (m *Manager) CachedRootPEM() []byte {
 	return b
 }
 
-// RenewTLSCert força reemissão do leaf pela CA do registry e reinicia HTTPS.
+// RenewTLSCert força reemissão do leaf pela CA do registry e passa a servi-lo. Só reinicia os
+// servidores se o HTTPS não estiver no ar na porta configurada.
 // Diferente do boot: não aceita self-signed como sucesso.
 // Se houver CertIssuer, sempre tenta CA — mesmo com web.tls.mode=self_signed
 // (a UI "Renovar certificado" não deve regenerar self-signed).
@@ -99,43 +128,68 @@ func (m *Manager) RenewTLSCert() error {
 		mode = "ca"
 	}
 	if issuer != nil {
-		dir, err := m.certDir()
-		if err != nil {
+		if err := m.renewFromIssuer(issuer, mode == "ca"); err != nil {
 			return err
 		}
-		domains := m.tlsDomains()
-		var issueErr error
-		if forcer, ok := issuer.(CertForcer); ok {
-			issueErr = forcer.ForceEnsureLeaf(domains, dir)
-		} else {
-			certFile, keyFile, _ := m.certPaths()
-			_ = os.Remove(certFile)
-			_ = os.Remove(keyFile)
-			issueErr = issuer.EnsureLeaf(domains, dir)
+		if mode == "ca" && m.httpsNaPortaConfigurada() {
+			return nil
 		}
-		if issueErr != nil {
-			return issueErr
-		}
-		rootPEM := issuer.RootPEM()
-		if len(rootPEM) == 0 {
-			rootPEM, _ = issuer.EnsureRoot()
-		}
-		if !m.leafFileSignedByRoot(rootPEM) {
-			return fmt.Errorf("leaf no disco não está assinado pela rootCA — registry respondeu mas material inválido")
-		}
-		m.mu.Lock()
-		m.tlsMode = "ca"
-		m.mu.Unlock()
-		return m.Restart()
+		return m.restartSeLigado()
 	}
 	// força regenerar self-signed
+	m.materialMu.Lock()
 	certFile, keyFile, err := m.certPaths()
+	if err == nil {
+		_ = os.Remove(certFile)
+		_ = os.Remove(keyFile)
+	}
+	m.materialMu.Unlock()
 	if err != nil {
 		return err
 	}
-	_ = os.Remove(certFile)
-	_ = os.Remove(keyFile)
-	return m.Restart()
+	return m.restartSeLigado()
+}
+
+// renewFromIssuer pede outro certificado e, com servir, já o entrega nas próximas conexões.
+func (m *Manager) renewFromIssuer(issuer CertIssuer, servir bool) error {
+	m.materialMu.Lock()
+	defer m.materialMu.Unlock()
+	dir, err := m.certDir()
+	if err != nil {
+		return err
+	}
+	domains := m.tlsDomains()
+	if forcer, ok := issuer.(CertForcer); ok {
+		err = forcer.ForceEnsureLeaf(domains, dir)
+	} else {
+		certFile, keyFile, _ := m.certPaths()
+		_ = os.Remove(certFile)
+		_ = os.Remove(keyFile)
+		err = issuer.EnsureLeaf(domains, dir)
+	}
+	if err != nil {
+		return err
+	}
+	rootPEM := issuer.RootPEM()
+	if len(rootPEM) == 0 {
+		rootPEM, _ = issuer.EnsureRoot()
+	}
+	if !m.leafFileSignedByRoot(rootPEM) {
+		return fmt.Errorf("leaf no disco não está assinado pela rootCA — registry respondeu mas material inválido")
+	}
+	if servir {
+		certFile, keyFile, err := m.certPaths()
+		if err != nil {
+			return err
+		}
+		if _, err := m.loadCert(certFile, keyFile); err != nil {
+			return err
+		}
+	}
+	m.mu.Lock()
+	m.tlsMode = "ca"
+	m.mu.Unlock()
+	return nil
 }
 
 // LoadSites combina sites da config (legado/API) com arquivos sites/*.yaml.
@@ -520,8 +574,17 @@ func (m *Manager) SyncHosts() error {
 }
 
 func (m *Manager) Start() error {
+	m.cicloMu.Lock()
+	defer m.cicloMu.Unlock()
+	return m.restart()
+}
+
+// start e stop: quem chama segura cicloMu.
+func (m *Manager) start() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.partida++
+	m.ligado = true
 
 	if err := m.loadSitesLocked(); err != nil {
 		m.buf.Warnf("sites", "falha ao carregar sites: %v", err)
@@ -539,25 +602,70 @@ func (m *Manager) Start() error {
 	m.webRunning = false
 	m.webError = ""
 
-	go m.runWebServer(port)
-	go m.startTLS()
+	go m.runWebServer(m.partida, port)
+	go m.startTLS(m.partida)
 	return nil
 }
 
 func (m *Manager) Restart() error {
-	if err := m.Stop(); err != nil {
-		m.buf.Warnf("sites", "parar servidor web: %v", err)
-	}
-	return m.Start()
+	m.cicloMu.Lock()
+	defer m.cicloMu.Unlock()
+	return m.restart()
 }
 
-func (m *Manager) runWebServer(port int) {
-	if m.tryListen(port, false) {
+// restartSeLigado não religa o que foi parado: o próximo Start já usa o certificado novo.
+func (m *Manager) restartSeLigado() error {
+	m.cicloMu.Lock()
+	defer m.cicloMu.Unlock()
+	m.mu.RLock()
+	ligado := m.ligado
+	m.mu.RUnlock()
+	if !ligado {
+		return nil
+	}
+	return m.restart()
+}
+
+func (m *Manager) restart() error {
+	if err := m.stop(); err != nil {
+		m.buf.Warnf("sites", "parar servidor web: %v", err)
+	}
+	return m.start()
+}
+
+func (m *Manager) runWebServer(partida uint64, port int) {
+	if m.tryListen(partida, port, false) {
 		return
 	}
 	if port == 80 {
-		m.tryListen(8080, true)
+		m.tryListen(partida, 8080, true)
 	}
+}
+
+// listen ocupa o endereço e registra o servidor numa só operação: um Stop ou vê o servidor, ou
+// faz a partida desistir (atual = false). Sem isso, um servidor que ainda estava subindo ficava
+// preso na porta, e o seguinte ia para a alternativa.
+func (m *Manager) listen(partida uint64, addr string, registra func(net.Listener)) (ln net.Listener, atual bool, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if partida != m.partida {
+		return nil, false, nil
+	}
+	if ln, err = net.Listen("tcp", addr); err == nil {
+		registra(ln)
+	}
+	return ln, true, err
+}
+
+// daPartida executa f, com mu, só se a partida ainda for a atual.
+func (m *Manager) daPartida(partida uint64, f func()) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if partida != m.partida {
+		return false
+	}
+	f()
+	return true
 }
 
 func (m *Manager) listenAddrs(port int) []string {
@@ -574,27 +682,28 @@ func (m *Manager) listenAddrs(port int) []string {
 	return []string{fmt.Sprintf("%s:%d", listen, port)}
 }
 
-func (m *Manager) tryListen(port int, fallback bool) bool {
+// tryListen devolve false só quando nenhuma porta abriu.
+func (m *Manager) tryListen(partida uint64, port int, fallback bool) bool {
 	handler := m.Handler()
 	for _, addr := range m.listenAddrs(port) {
-		ln, err := net.Listen("tcp", addr)
-		if err != nil {
-			m.buf.Warnf("sites", "bind %s: %v", addr, err)
-			continue
-		}
-
 		srv := &http.Server{
 			Handler:           handler,
 			ReadHeaderTimeout: 10 * time.Second,
 		}
-
-		m.mu.Lock()
-		m.srv = srv
-		m.actualPort = port
-		m.portFallback = fallback
-		m.webRunning = true
-		m.webError = ""
-		m.mu.Unlock()
+		ln, atual, err := m.listen(partida, addr, func(ln net.Listener) {
+			m.web = escuta{srv, ln}
+			m.actualPort = port
+			m.portFallback = fallback
+			m.webRunning = true
+			m.webError = ""
+		})
+		if !atual {
+			return true
+		}
+		if err != nil {
+			m.buf.Warnf("sites", "bind %s: %v", addr, err)
+			continue
+		}
 
 		if fallback {
 			m.buf.Warnf("sites", "servidor web em %s (fallback — porta 80 indisponível)", addr)
@@ -606,22 +715,23 @@ func (m *Manager) tryListen(port int, fallback bool) bool {
 		}
 
 		err = srv.Serve(ln)
-
-		m.mu.Lock()
-		m.webRunning = false
-		if err != nil && err != http.ErrServerClosed {
-			m.webError = err.Error()
-			m.buf.Errorf("sites", "servidor web em %s: %v", addr, err)
-		}
-		m.mu.Unlock()
+		m.daPartida(partida, func() {
+			m.webRunning = false
+			if err != nil && err != http.ErrServerClosed {
+				m.webError = err.Error()
+				m.buf.Errorf("sites", "servidor web em %s: %v", addr, err)
+			}
+		})
 		return true
 	}
 
 	msg := fmt.Sprintf("não foi possível abrir a porta %d (ocupada ou sem permissão)", port)
-	m.mu.Lock()
-	m.webRunning = false
-	m.webError = msg
-	m.mu.Unlock()
+	if !m.daPartida(partida, func() {
+		m.webRunning = false
+		m.webError = msg
+	}) {
+		return true
+	}
 	m.buf.Errorf("sites", "servidor web: %s", msg)
 	return false
 }
@@ -633,30 +743,27 @@ func (m *Manager) WebStatus() (running bool, actualPort int, fallback bool, errM
 }
 
 func (m *Manager) Stop() error {
-	m.mu.Lock()
-	srv := m.srv
-	srvTLS := m.srvTLS
-	m.mu.Unlock()
+	m.cicloMu.Lock()
+	defer m.cicloMu.Unlock()
+	return m.stop()
+}
 
-	var first error
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if srv != nil {
-		if err := srv.Shutdown(ctx); err != nil && first == nil {
-			first = err
-		}
-	}
-	if srvTLS != nil {
-		if err := srvTLS.Shutdown(ctx); err != nil && first == nil {
-			first = err
-		}
-	}
+func (m *Manager) stop() error {
 	m.mu.Lock()
-	m.srv = nil
-	m.srvTLS = nil
+	web, https := m.web, m.https
+	m.web, m.https = escuta{}, escuta{}
+	m.partida++
+	m.ligado = false
 	m.webRunning = false
 	m.tlsRunning = false
 	m.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	first := web.fecha(ctx)
+	if err := https.fecha(ctx); err != nil && first == nil {
+		first = err
+	}
 	return first
 }
 
