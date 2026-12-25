@@ -25,6 +25,9 @@ import (
 // ErrContaExiste recusa criar uma conta por cima da que já está neste computador.
 var ErrContaExiste = errors.New("este computador já tem uma conta, e os domínios dela só podem ser mudados com a chave que está aqui; entre com essa conta ou restaure o backup dela")
 
+// ErrSemChave recusa entrar quando a chave da conta sumiu do computador.
+var ErrSemChave = errors.New("a chave desta conta não está neste computador, e sem ela não dá para entrar nem cuidar dos domínios; restaure o backup da conta (arquivo salvo com “Baixar backup + chave”)")
+
 const (
 	usersDB    = "buscalogo_main"
 	configDB   = "buscalogo_config"
@@ -354,14 +357,6 @@ func (s *Service) desfazCadastro(doc, anterior *userDoc) {
 	if p, err := userFilePath(doc.UserID); err == nil {
 		_ = os.Remove(p)
 	}
-}
-
-func writePrivateKey(priv ed25519.PrivateKey) error {
-	path, err := keyPath()
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, []byte(hex.EncodeToString(priv)), 0o600)
 }
 
 func readPrivateKey() (ed25519.PrivateKey, error) {
@@ -747,7 +742,7 @@ func (s *Service) Register(username, password string, substituir bool) (*PublicU
 	return user, token, nil
 }
 
-// Login autentica e carrega a chave privada local.
+// Login autentica e carrega a chave privada local. Nunca cria uma chave: sem ela, devolve ErrSemChave.
 func (s *Service) Login(username, password string) (*PublicUser, string, error) {
 	if err := s.available(); err != nil {
 		return nil, "", err
@@ -769,32 +764,21 @@ func (s *Service) Login(username, password string) (*PublicUser, string, error) 
 
 	priv, err := readPrivateKey()
 	if err != nil {
-		// regenera se arquivo sumiu (export necessário para recuperar a antiga)
-		pub, newPriv, genErr := generateKeyPair()
-		if genErr != nil {
-			return nil, "", fmt.Errorf("chave privada ausente: %w", err)
+		// Entrar nunca cria chave: outra chave não abre os domínios que a pessoa já tem.
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, "", ErrSemChave
 		}
-		if wErr := writePrivateKey(newPriv); wErr != nil {
-			return nil, "", wErr
-		}
-		doc.PublicKey = hex.EncodeToString(pub)
+		return nil, "", fmt.Errorf("a chave desta conta está danificada ou ilegível neste computador; restaure o backup da conta")
+	}
+	// confere se pubkey bate
+	want := hex.EncodeToString(priv.Public().(ed25519.PublicKey))
+	if doc.PublicKey != "" && doc.PublicKey != want {
+		return nil, "", fmt.Errorf("a chave guardada neste computador é de outra conta; para entrar com esta, restaure o backup dela")
+	}
+	if doc.PublicKey == "" {
+		doc.PublicKey = want
 		doc.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 		_ = s.putUser(doc)
-		priv = newPriv
-		if s.buf != nil {
-			s.buf.Warnf("account", "chave privada regenerada para %s — scrapes antigos não verificam com a nova chave", username)
-		}
-	} else {
-		// confere se pubkey bate
-		want := hex.EncodeToString(priv.Public().(ed25519.PublicKey))
-		if doc.PublicKey != "" && doc.PublicKey != want {
-			return nil, "", fmt.Errorf("chave privada local não corresponde à conta — use import do backup")
-		}
-		if doc.PublicKey == "" {
-			doc.PublicKey = want
-			doc.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-			_ = s.putUser(doc)
-		}
 	}
 
 	user := publicFromDoc(doc)

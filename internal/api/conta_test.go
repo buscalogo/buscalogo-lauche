@@ -70,3 +70,21 @@ func TestRotaDeCadastroNaoTrocaAConta(t *testing.T) {
 		t.Errorf("chave anterior: %v", l)
 	}
 }
+
+func TestRotaDeEntradaAvisaQueFaltaAChave(t *testing.T) {
+	chave, chama := comConta(t, "127.0.0.1:9970")
+	const corpo = `{"username":"akira","password":"secret12"}`
+	if w, d := chama(pedido{"POST", "/api/account/register", corpo, "", painel}); w.Code != 200 {
+		t.Fatal(d)
+	}
+	if err := os.Remove(chave); err != nil {
+		t.Fatal(err)
+	}
+	w, d := chama(pedido{"POST", "/api/account/login", corpo, "", painel})
+	if w.Code != 409 || d["chave_ausente"] != true || !strings.Contains(d["error"].(string), "backup") {
+		t.Errorf("%d %v", w.Code, d)
+	}
+	if _, err := os.Stat(chave); err == nil {
+		t.Error("a entrada criou uma chave")
+	}
+}

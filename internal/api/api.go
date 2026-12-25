@@ -903,6 +903,10 @@ func (s *Server) handleAccountLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, token, err := s.account.Login(body.Username, body.Password)
+	if errors.Is(err, account.ErrSemChave) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "chave_ausente": true})
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusUnauthorized, "%v", err)
 		return

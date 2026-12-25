@@ -1481,6 +1481,12 @@ async function setupRegister() {
   }
 }
 
+// A chave da conta sumiu do computador: já deixa à mão o formulário de restaurar o backup.
+function openBackupForm(input) {
+  const box = $(input)?.closest("details");
+  if (box) box.open = true;
+}
+
 async function accountLogin() {
   const username = $("#account-username")?.value?.trim();
   const password = $("#account-password")?.value || "";
@@ -1493,6 +1499,7 @@ async function accountLogin() {
       body: JSON.stringify({ username, password }),
     });
     const d = await r.json();
+    if (d.chave_ausente) openBackupForm("#account-import-file");
     if (!r.ok) throw new Error(d.error || "falha no login");
     applyAccountMe(d.me || { logged_in: true, user: d.user, signing: true, has_account: true, setup_required: false });
     toast("Login ok — scrapes serão assinados");
@@ -1523,6 +1530,7 @@ async function gateLogin() {
       body: JSON.stringify({ username, password }),
     });
     const d = await r.json();
+    if (d.chave_ausente) openBackupForm("#gate-import-file");
     if (!r.ok) throw new Error(d.error || "falha no login");
     applyAccountMe(d.me || { logged_in: true, user: d.user, signing: true, has_account: true });
     toast("Login ok — sistema liberado");

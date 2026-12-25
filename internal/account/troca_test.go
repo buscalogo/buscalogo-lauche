@@ -274,3 +274,53 @@ func TestRestaurarFormatoAntigoEmComputadorVazio(t *testing.T) {
 		t.Error("criou outra chave no lugar da que faltava")
 	}
 }
+
+func TestEntrarSemAChaveNaoCriaOutra(t *testing.T) {
+	s, chave, antes := comConta(t)
+	cadastro := func() []byte {
+		l, _ := filepath.Glob(filepath.Join(filepath.Dir(chave), "users", "user_*.json"))
+		if len(l) != 1 {
+			t.Fatalf("cadastros: %v", l)
+		}
+		return le(t, l[0])
+	}
+	cadastroAntes := cadastro()
+	backup, err := s.ExportBackup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(chave); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := New(nil, nil).Login("akira", "secret12"); !errors.Is(err, ErrSemChave) {
+		t.Fatalf("esperava o aviso da chave ausente, veio %v", err)
+	}
+	if _, err := os.Stat(chave); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("entrar criou uma chave")
+	}
+	if !bytes.Equal(cadastroAntes, cadastro()) {
+		t.Fatal("entrar mudou a chave pública do cadastro")
+	}
+	// Senha errada não revela o estado da chave.
+	if _, _, err := New(nil, nil).Login("akira", "errada12"); err == nil || errors.Is(err, ErrSemChave) {
+		t.Errorf("senha errada: %v", err)
+	}
+	// Chave danificada: também não é trocada.
+	if err := os.WriteFile(chave, []byte("xx"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := New(nil, nil).Login("akira", "secret12"); err == nil || string(le(t, chave)) != "xx" {
+		t.Fatalf("chave danificada: %v", err)
+	}
+	// O caminho indicado funciona: restaurar o backup e entrar.
+	raw, _ := json.Marshal(backup)
+	if _, _, err := New(nil, nil).ImportBackup(raw, "secret12"); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(antes, le(t, chave)) {
+		t.Error("a chave restaurada não é a original")
+	}
+	if _, _, err := New(nil, nil).Login("akira", "secret12"); err != nil {
+		t.Error(err)
+	}
+}
