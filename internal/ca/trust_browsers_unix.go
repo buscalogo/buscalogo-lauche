@@ -179,10 +179,11 @@ func AppTrustInstalled() bool {
 }
 
 // userFilesHaveRoots confere o rootCA.pem (NODE_EXTRA_CA_CERTS) e, se existir, o
-// ca-bundle.crt (SSL_CERT_FILE) do usuário.
+// ca-bundle.crt (SSL_CERT_FILE) do usuário. Uma raiz a mais no rootCA.pem pede reinstalação,
+// que também a tira do bundle e do NSS.
 func userFilesHaveRoots(home string, want [][]byte) bool {
 	b, err := os.ReadFile(userRootCAPath(home))
-	if err != nil || !containsRoots(b, want) {
+	if err != nil || !onlyRoots(b, want) {
 		return false
 	}
 	bundle, err := os.ReadFile(userBundlePath(home))

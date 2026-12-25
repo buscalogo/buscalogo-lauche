@@ -43,12 +43,11 @@ func TestRootPEMAtualizaCacheEmDisco(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	outra := raizDeTeste(t).PEM
 	arquivo := filepath.Join(dir, RootCertName)
-	if err := os.WriteFile(arquivo, outra, 0o644); err != nil {
+	if err := os.WriteFile(arquivo, raizDeTeste(t).PEM, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	want := append(append([][]byte{}, EmbeddedRootsPEM()...), outra)
+	want := EmbeddedRootsPEM()
 
 	h := &AgentHelper{}
 	mesmasRaizes(t, splitRoots(h.RootPEM()), splitRoots(want...)...)

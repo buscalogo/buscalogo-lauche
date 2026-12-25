@@ -270,25 +270,19 @@ func runAgent(stop <-chan struct{}, headless bool) error {
 	sitesMgr.SetCertIssuer(caHelper)
 
 	// Trust user-space: NSS (Firefox/Brave) + NODE_EXTRA_CA_CERTS (Cursor/VS Code/Trae/Node) + bundle OpenSSL (Zed/curl).
+	// O cache em disco é regravado só com as raízes embutidas (RootPEM). A confiança dos apps é
+	// conferida antes, porque uma raiz estranha nesse arquivo é o sinal para reinstalar.
+	appsOK := ca.AppTrustInstalled()
+	_ = caHelper.RootPEM()
 	go func() {
-		pem := caHelper.RootPEM()
-		if len(pem) == 0 {
-			var err error
-			pem, err = caHelper.EnsureRoot()
-			if err != nil || len(pem) == 0 {
-				if emb, ok := ca.EmbeddedRootPEM(); ok {
-					pem = emb
-					_ = caHelper.SetRootCache(emb)
-				}
-			}
-		}
-		if len(pem) == 0 {
+		pem, err := caHelper.EnsureRoot()
+		if err != nil || len(pem) == 0 {
 			return
 		}
-		if ca.BrowserTrustInstalled() && ca.AppTrustInstalled() {
+		if appsOK && ca.BrowserTrustInstalled() {
 			return
 		}
-		res, err := ca.InstallUserTrust(buf, ca.MergeRoots(pem)...)
+		res, err := ca.InstallUserTrust(buf, ca.TrustedRoots(pem)...)
 		if err != nil {
 			buf.Warnf("ca", "auto-install trust user-space: %v", err)
 			return

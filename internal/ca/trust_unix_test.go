@@ -82,6 +82,15 @@ func TestConfiancaDeAppsPedeTodas(t *testing.T) {
 	if !userFilesHaveRoots(home, quer) {
 		t.Fatal("as duas no rootCA.pem")
 	}
+	if _, err := writeUserRootCA(home, bundlePEM(append(quer[:2:2], raizDeTeste(t).PEM))); err != nil {
+		t.Fatal(err)
+	}
+	if userFilesHaveRoots(home, quer) {
+		t.Fatal("há uma raiz estranha: é preciso reinstalar")
+	}
+	if _, err := writeUserRootCA(home, bundlePEM(quer)); err != nil {
+		t.Fatal(err)
+	}
 	// um ca-bundle.crt antigo (SSL_CERT_FILE) também precisa ser refeito
 	if err := os.WriteFile(userBundlePath(home), r1, 0o644); err != nil {
 		t.Fatal(err)

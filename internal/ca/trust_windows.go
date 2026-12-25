@@ -6,13 +6,9 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
-
-	"buscalogo-agent/internal/paths"
 )
 
 type systemAppender interface {
@@ -126,14 +122,10 @@ func addRoot(store windows.Handle, rootPEM []byte) error {
 	return nil
 }
 
-// UninstallSystemTrust remove do repositório da máquina as raízes embutidas e a que estiver no
-// cache local (pode ter vindo de um registry).
+// UninstallSystemTrust remove do repositório da máquina só as raízes embutidas: o cache local não
+// serve de lista, porque apagaria um certificado que outro programa instalou.
 func UninstallSystemTrust(buf systemAppender) error {
-	var cached []byte
-	if dir, err := paths.Certs(); err == nil {
-		cached, _ = os.ReadFile(filepath.Join(dir, RootCertName))
-	}
-	roots := MergeRoots(cached)
+	roots := splitRoots(EmbeddedRootsPEM()...)
 	if len(roots) == 0 {
 		return nil
 	}

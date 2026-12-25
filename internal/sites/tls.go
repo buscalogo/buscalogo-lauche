@@ -63,7 +63,7 @@ func (m *Manager) LeafCertInfo() map[string]any {
 }
 
 func (m *Manager) leafFileSignedByRoot(rootPEM []byte) bool {
-	// Vale qualquer raiz confiável: as embutidas e a do cache.
+	// Vale qualquer raiz embutida e a do emissor deste nó (o Registry assina com a própria).
 	certFile, _, err := m.certPaths()
 	if err != nil {
 		return false
@@ -81,7 +81,7 @@ func (m *Manager) leafFileSignedByRoot(rootPEM []byte) bool {
 		return false
 	}
 	// O arquivo servido é a cadeia: os demais certificados dele servem de intermediários.
-	_, err = ca.VerifyChain(raw, ca.MergeRoots(rootPEM), cert.DNSNames[:1], time.Now())
+	_, err = ca.VerifyChain(raw, append(ca.EmbeddedRootsPEM(), rootPEM), cert.DNSNames[:1], time.Now())
 	return err == nil
 }
 

@@ -28,15 +28,6 @@ func EmbeddedRootFingerprints() []string {
 	return rootFingerprints(bundlePEM(EmbeddedRootsPEM()))
 }
 
-// EmbeddedRootPEM devolve a primeira raiz embutida, se houver.
-func EmbeddedRootPEM() ([]byte, bool) {
-	roots := EmbeddedRootsPEM()
-	if len(roots) == 0 {
-		return nil, false
-	}
-	return roots[0], true
-}
-
 // rootsFrom lê as raízes de certs/ em fsys, na ordem do número no nome do arquivo.
 func rootsFrom(fsys fs.FS) [][]byte {
 	entries, err := fs.ReadDir(fsys, "certs")

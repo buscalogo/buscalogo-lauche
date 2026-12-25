@@ -185,13 +185,17 @@ func runClient(o clientOptions, stop <-chan struct{}) {
 			return urls
 		},
 	}
+	// O cache em disco é regravado só com as raízes embutidas (RootPEM). A confiança dos apps é
+	// conferida antes, porque uma raiz estranha nesse arquivo é o sinal para reinstalar.
+	appsOK := *noTrust || asService || ca.AppTrustInstalled()
+	_ = caHelper.RootPEM()
 	if asService && !*noTrust {
 		go func() {
 			if ca.SystemTrustInstalled() {
 				return
 			}
 			if pem, err := caHelper.EnsureRoot(); err == nil && len(pem) > 0 {
-				if err := ca.InstallSystemTrust(buf, ca.MergeRoots(pem)...); err != nil {
+				if err := ca.InstallSystemTrust(buf, ca.TrustedRoots(pem)...); err != nil {
 					buf.Warnf("ca", "rootCA no trust store do sistema: %v", err)
 				}
 			}
@@ -199,7 +203,7 @@ func runClient(o clientOptions, stop <-chan struct{}) {
 	} else if !*noTrust {
 		go func() {
 			st := ca.CurrentTrustState()
-			if st.Complete() && st.Apps {
+			if st.Complete() && appsOK {
 				return
 			}
 			// Dependência (certutil) só é instalada sozinha na primeira execução, para não
@@ -394,7 +398,7 @@ func installTrust(buf *logx.Buffer, h *ca.AgentHelper, installDeps bool) error {
 		buf.Warnf("ca", "rootCA indisponível — HTTPS .bl/.lo vai mostrar aviso até sincronizar: %v", err)
 		return fmt.Errorf("rootCA indisponível: %w", err)
 	}
-	st, err := ca.InstallEverywhere(buf, ca.MergeRoots(pem), installDeps)
+	st, err := ca.InstallEverywhere(buf, ca.TrustedRoots(pem), installDeps)
 	if err != nil {
 		buf.Warnf("ca", "instalação da rootCA incompleta: %v", err)
 	}

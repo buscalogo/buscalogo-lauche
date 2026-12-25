@@ -140,9 +140,9 @@ func (s *Server) handleCAInstallTrust(w http.ResponseWriter, r *http.Request) {
 	if s.sites != nil {
 		_ = s.sites.CachedRootPEM()
 	}
-	// As embutidas mais a do cache/registry, se for outra.
+	// Só as embutidas: a do cache ou de um registry nunca vira raiz do navegador da pessoa.
 	pemBytes, _ := s.rootCAPEM()
-	roots := ca.MergeRoots(pemBytes)
+	roots := ca.TrustedRoots(pemBytes)
 	if len(roots) == 0 {
 		writeErr(w, http.StatusServiceUnavailable, "rootCA.pem indisponível — sincronize com um registry ou reinstale o Agent")
 		return

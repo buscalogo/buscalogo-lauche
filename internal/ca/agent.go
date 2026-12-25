@@ -41,13 +41,13 @@ type AgentHelper struct {
 	root []byte
 }
 
-// SetRootCache guarda em memória e em data/certs/rootCA.pem a raiz recebida junto com as
-// embutidas: o mesmo arquivo alimenta o NODE_EXTRA_CA_CERTS, que precisa de todas.
+// SetRootCache guarda em memória e em data/certs/rootCA.pem as raízes confiáveis: as embutidas
+// ou, se o programa não embutir nenhuma, a recebida. O arquivo alimenta o NODE_EXTRA_CA_CERTS.
 func (h *AgentHelper) SetRootCache(pemBytes []byte) error {
 	if len(pemBytes) == 0 {
 		return fmt.Errorf("root vazio")
 	}
-	if roots := MergeRoots(pemBytes); len(roots) > 0 {
+	if roots := TrustedRoots(pemBytes); len(roots) > 0 {
 		pemBytes = bundlePEM(roots)
 	}
 	h.mu.Lock()
@@ -60,7 +60,8 @@ func (h *AgentHelper) SetRootCache(pemBytes []byte) error {
 	return WriteRootFile(filepath.Join(dir, RootCertName), pemBytes)
 }
 
-// RootPEM devolve as raízes em memória ou em disco, já somadas às embutidas.
+// RootPEM devolve as raízes em memória ou em disco. Na primeira chamada, o arquivo em disco é
+// regravado só com as embutidas.
 func (h *AgentHelper) RootPEM() []byte {
 	dir, err := paths.Certs()
 	if err != nil {
@@ -69,8 +70,9 @@ func (h *AgentHelper) RootPEM() []byte {
 	return h.loadRootCache(filepath.Join(dir, RootCertName), EmbeddedRootsPEM())
 }
 
-// loadRootCache lê o cache de raízes e, se faltar alguma de base (nó atualizado, ou cache
-// semeado pelo pacote), completa e regrava o arquivo.
+// loadRootCache lê o cache de raízes e, havendo raízes de base, regrava o arquivo só com elas:
+// entram as que faltam (nó atualizado, cache semeado pelo pacote) e saem as estranhas, que
+// versões antigas guardavam de qualquer emissor.
 func (h *AgentHelper) loadRootCache(path string, base [][]byte) []byte {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -81,7 +83,7 @@ func (h *AgentHelper) loadRootCache(path string, base [][]byte) []byte {
 	if err != nil {
 		return nil
 	}
-	if merged := bundlePEM(mergeRoots(base, b)); len(merged) > 0 && !bytes.Equal(merged, b) {
+	if merged := bundlePEM(trustedRoots(base, b)); len(merged) > 0 && !bytes.Equal(merged, b) {
 		b = merged
 		if err := WriteRootFile(path, b); err != nil && h.Buf != nil {
 			h.Buf.Warnf("ca", "atualizar o cache de raízes: %v", err)
@@ -96,10 +98,11 @@ func (h *AgentHelper) EnsureRoot() ([]byte, error) {
 	if b := h.RootPEM(); len(b) > 0 {
 		return b, nil
 	}
-	if emb, ok := EmbeddedRootPEM(); ok {
-		if err := h.SetRootCache(emb); err == nil {
-			return emb, nil
+	if emb := bundlePEM(TrustedRoots()); len(emb) > 0 {
+		if err := h.SetRootCache(emb); err != nil && h.Buf != nil {
+			h.Buf.Warnf("ca", "gravar o cache de raízes: %v", err)
 		}
+		return emb, nil
 	}
 	for _, base := range h.issueBases() {
 		cli := &Client{BaseURL: base}
@@ -167,9 +170,11 @@ func (h *AgentHelper) ensureLeaf(domains []string, certDir string, base [][]byte
 // ensure segue o fluxo das regras quando há urls, e a descoberta de emissores quando não há.
 // force só vale no primeiro.
 func (h *AgentHelper) ensure(urls, domains []string, certDir string, base [][]byte, force bool) error {
-	var roots [][]byte
+	roots := h.trustedRoots(base)
+	if len(roots) == 0 {
+		return fmt.Errorf("nenhuma raiz confiável para conferir o certificado")
+	}
 	if len(urls) > 0 {
-		roots = h.trustedRoots(base)
 		h.recoverPrevious(certDir, roots)
 	}
 	domains, err := NormalizeDomains(domains)
@@ -197,8 +202,8 @@ func (h *AgentHelper) ensure(urls, domains []string, certDir string, base [][]by
 	}
 	certPath := filepath.Join(certDir, LeafCertName)
 	keyPath := filepath.Join(certDir, LeafKeyName)
-	// Na troca de raiz valem a antiga e a nova: as embutidas mais a que estiver em cache.
-	rootPEM := bundlePEM(mergeRoots(base, h.RootPEM()))
+	// Na troca de raiz valem a antiga e a nova.
+	rootPEM := bundlePEM(roots)
 	if leafOK(certPath, keyPath, domains, renewBefore, rootPEM) {
 		return nil
 	}
@@ -227,8 +232,9 @@ func (h *AgentHelper) ensure(urls, domains []string, certDir string, base [][]by
 	}
 	var lastErr error
 	for _, iss := range issuers {
-		cli := &Client{BaseURL: iss.BaseURL}
-		resp, err := cli.Issue(priv, domains, csrPEM)
+		// Qualquer nó pode se anunciar como emissor: nada é gravado antes de a cadeia chegar a uma
+		// raiz confiável.
+		certPEM, chainPEM, _, err := requestChain(iss.BaseURL, priv, domains, keyPEM, csrPEM, roots)
 		if err != nil {
 			lastErr = err
 			if h.Buf != nil {
@@ -236,16 +242,8 @@ func (h *AgentHelper) ensure(urls, domains []string, certDir string, base [][]by
 			}
 			continue
 		}
-		chain := []byte(resp.Chain)
-		if len(chain) == 0 {
-			chain = []byte(resp.Cert)
-		}
-		if err := WriteLeafMaterial(certDir, keyPEM, []byte(resp.Cert), chain); err != nil {
+		if err := WriteLeafMaterial(certDir, keyPEM, certPEM, chainPEM); err != nil {
 			return err
-		}
-		// cache root from chain if present
-		if roots := extractRootFromChain(chain); len(roots) > 0 {
-			_ = h.SetRootCache(roots)
 		}
 		_ = saveLastIssuerURL(iss.BaseURL)
 		if h.Buf != nil {
@@ -353,7 +351,7 @@ func (h *AgentHelper) discoverIssuers(bases []string, wantFPs ...string) ([]Issu
 			addNote(fmt.Sprintf("%s can_issue=false", shortenBase(p.BaseURL)))
 			continue
 		}
-		if len(wantFPs) > 0 && p.Fingerprint != "" && !slices.Contains(wantFPs, p.Fingerprint) {
+		if len(wantFPs) > 0 && !slices.Contains(wantFPs, p.Fingerprint) {
 			if h.Buf != nil {
 				h.Buf.Warnf("ca", "registry %s fingerprint divergente (got=%s want=%s) — ignorado", p.BaseURL, p.Fingerprint, strings.Join(wantFPs, ","))
 			}
@@ -427,24 +425,4 @@ func leafSignedByRoot(cert *x509.Certificate, rootPEM []byte) bool {
 	}
 	_, err := cert.Verify(opts)
 	return err == nil
-}
-
-func extractRootFromChain(chain []byte) []byte {
-	rest := chain
-	var last []byte
-	for {
-		var block *pem.Block
-		block, rest = pem.Decode(rest)
-		if block == nil {
-			break
-		}
-		if block.Type == "CERTIFICATE" {
-			last = pem.EncodeToMemory(block)
-			cert, err := x509.ParseCertificate(block.Bytes)
-			if err == nil && cert.IsCA {
-				last = pem.EncodeToMemory(block)
-			}
-		}
-	}
-	return last
 }

@@ -81,7 +81,7 @@ func novoEmissorFalso(t *testing.T, emissor *Authority) *emissorFalso {
 		e.pedidos.Add(1)
 		switch r.URL.Path {
 		case "/api/ca/status":
-			_ = json.NewEncoder(w).Encode(map[string]any{"can_issue": true, "wildcard": true})
+			_ = json.NewEncoder(w).Encode(map[string]any{"can_issue": true, "wildcard": true, "fingerprint_sha256": emissor.FingerprintSHA256()})
 		case "/api/ca/root":
 			_, _ = w.Write(emissor.PEM)
 		case "/api/ca/issue":

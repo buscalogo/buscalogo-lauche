@@ -44,20 +44,20 @@ func TestRaizesEmbutidasEmOrdem(t *testing.T) {
 	mesmasRaizes(t, rootsFrom(fsys), r1, r2, r10)
 }
 
-func TestJuntarRaizes(t *testing.T) {
+func TestRaizesConfiaveis(t *testing.T) {
 	r1, r2, r3 := raizDeTeste(t).PEM, raizDeTeste(t).PEM, raizDeTeste(t).PEM
 	base := [][]byte{r1, r2}
 
-	// repetida some; nova entra no fim
-	mesmasRaizes(t, mergeRoots(base, r2), r1, r2)
-	mesmasRaizes(t, mergeRoots(base, r3), r1, r2, r3)
+	// havendo raízes de base, nenhuma de fora entra
+	mesmasRaizes(t, trustedRoots(base, r2), r1, r2)
+	mesmasRaizes(t, trustedRoots(base, r3), r1, r2)
 	// um pacote com várias raízes vira uma entrada por certificado
-	mesmasRaizes(t, mergeRoots(nil, bundlePEM([][]byte{r3, r1, r3})), r3, r1)
+	mesmasRaizes(t, trustedRoots(nil, bundlePEM([][]byte{r3, r1, r3})), r3, r1)
 	// repetição é por DER: o mesmo certificado com texto em volta é o mesmo
-	mesmasRaizes(t, mergeRoots(base, append([]byte("# cópia\n"), r1...)), r1, r2)
+	mesmasRaizes(t, trustedRoots(append(base, append([]byte("# cópia\n"), r1...))), r1, r2)
 	// lixo, vazio e chave não entram
 	chave := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: []byte("x")})
-	mesmasRaizes(t, mergeRoots(base, nil, []byte("lixo"), chave), r1, r2)
+	mesmasRaizes(t, trustedRoots(nil, r1, nil, []byte("lixo"), chave, r2), r1, r2)
 }
 
 func TestFolhaDeQualquerRaizEImpressoes(t *testing.T) {

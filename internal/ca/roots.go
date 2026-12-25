@@ -8,15 +8,18 @@ import (
 	"fmt"
 )
 
-// MergeRoots junta às raízes embutidas as que vieram de fora (cache ou registry), sem repetir.
-// Devolve um certificado por item; as embutidas vêm primeiro.
-func MergeRoots(extra ...[]byte) [][]byte {
-	return mergeRoots(EmbeddedRootsPEM(), extra...)
+// TrustedRoots devolve as raízes em que se pode confiar e que se pode instalar, uma por item: só
+// as embutidas. As de fora (cache ou registry) valem apenas num programa que não embuta nenhuma;
+// senão, qualquer nó que se anunciasse como emissor poria a raiz dele nos navegadores.
+func TrustedRoots(fora ...[]byte) [][]byte {
+	return trustedRoots(EmbeddedRootsPEM(), fora...)
 }
 
-func mergeRoots(base [][]byte, extra ...[]byte) [][]byte {
-	all := append(append([][]byte{}, base...), extra...)
-	return splitRoots(all...)
+func trustedRoots(base [][]byte, fora ...[]byte) [][]byte {
+	if roots := splitRoots(base...); len(roots) > 0 {
+		return roots
+	}
+	return splitRoots(fora...)
 }
 
 // splitRoots separa os certificados de um ou mais PEMs e descarta repetidos (mesmo DER) e o
@@ -61,6 +64,12 @@ func containsRoots(data []byte, want [][]byte) bool {
 		}
 	}
 	return true
+}
+
+// onlyRoots informa se data tem todas as raízes de want e nenhuma outra. Sem want, vale o
+// que houver.
+func onlyRoots(data []byte, want [][]byte) bool {
+	return containsRoots(data, want) && (len(want) == 0 || containsRoots(bundlePEM(want), [][]byte{data}))
 }
 
 // rootFingerprints devolve o SHA-256 (hex) do DER de cada raiz.

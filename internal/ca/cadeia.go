@@ -153,10 +153,10 @@ func setOK(certDir, suffix string, roots [][]byte, domains []string, at time.Tim
 	return err == nil
 }
 
-// trustedRoots são as raízes aceitas no fluxo das regras: as de base (embutidas) e, só se o
+// trustedRoots são as raízes aceitas nos dois fluxos: as de base (embutidas) e, só se o
 // programa não embutir nenhuma, as do cache. A última é a preferida.
 func (h *AgentHelper) trustedRoots(base [][]byte) [][]byte {
-	if roots := splitRoots(base...); len(roots) > 0 {
+	if roots := trustedRoots(base); len(roots) > 0 {
 		return roots
 	}
 	return splitRoots(h.RootPEM())
@@ -184,9 +184,6 @@ func (h *AgentHelper) recoverPrevious(certDir string, roots [][]byte) {
 // ensureLeafFromPolicy é o EnsureLeaf quando as regras dizem onde pedir os certificados.
 // Com force, o certificado atual não é reaproveitado, mas continua no lugar até a troca.
 func (h *AgentHelper) ensureLeafFromPolicy(urls, domains []string, certDir string, roots [][]byte, renewBefore time.Duration, force bool) error {
-	if len(roots) == 0 {
-		return fmt.Errorf("nenhuma raiz confiável para conferir o certificado")
-	}
 	if !force && diskOK(certDir, roots[len(roots)-1:], domains, time.Now().Add(renewBefore)) {
 		return nil
 	}
@@ -212,7 +209,10 @@ func (h *AgentHelper) requestFromPolicy(urls, domains []string, certDir string, 
 	}
 	var errs []error
 	for _, u := range urls {
-		certPEM, chainPEM, err := requestChain(u, priv, domains, keyPEM, csrPEM, roots)
+		certPEM, chainPEM, root, err := requestChain(u, priv, domains, keyPEM, csrPEM, roots)
+		if err == nil && root != len(roots)-1 {
+			err = fmt.Errorf("cadeia recusada: termina numa raiz antiga, e não na preferida — o emissor ainda não assina com a raiz nova")
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", shortenBase(u), err))
 			if h.Buf != nil {
@@ -231,15 +231,16 @@ func (h *AgentHelper) requestFromPolicy(urls, domains []string, certDir string, 
 	return fmt.Errorf("a Administração não emitiu o certificado: %w", errors.Join(errs...))
 }
 
-// requestChain pede o certificado a um endereço e devolve o do site e a cadeia já conferidos.
-func requestChain(base string, priv ed25519.PrivateKey, domains []string, keyPEM, csrPEM []byte, roots [][]byte) (certPEM, chainPEM []byte, err error) {
+// requestChain pede o certificado a um endereço e devolve o do site e a cadeia já conferidos, com
+// o índice da raiz a que ela chega.
+func requestChain(base string, priv ed25519.PrivateKey, domains []string, keyPEM, csrPEM []byte, roots [][]byte) (certPEM, chainPEM []byte, root int, err error) {
 	resp, err := (&Client{BaseURL: base}).Issue(priv, domains, csrPEM)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, -1, err
 	}
 	leaf, err := parseChain([]byte(resp.Cert))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, -1, err
 	}
 	raw := resp.Chain
 	if raw == "" {
@@ -247,10 +248,10 @@ func requestChain(base string, priv ed25519.PrivateKey, domains []string, keyPEM
 	}
 	certs, err := parseChain([]byte(raw))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, -1, err
 	}
 	if !bytes.Equal(certs[0].Raw, leaf[0].Raw) {
-		return nil, nil, fmt.Errorf("a cadeia não começa pelo certificado do site")
+		return nil, nil, -1, fmt.Errorf("a cadeia não começa pelo certificado do site")
 	}
 	// Regrava só os certificados: nada mais que venha na resposta vai para o disco.
 	for _, c := range certs {
@@ -258,14 +259,10 @@ func requestChain(base string, priv ed25519.PrivateKey, domains []string, keyPEM
 	}
 	certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certs[0].Raw})
 	if _, err := tls.X509KeyPair(chainPEM, keyPEM); err != nil {
-		return nil, nil, fmt.Errorf("o certificado não é da chave pedida: %w", err)
+		return nil, nil, -1, fmt.Errorf("o certificado não é da chave pedida: %w", err)
 	}
-	root, err := VerifyChain(chainPEM, roots, domains, time.Now())
-	if err != nil {
-		return nil, nil, err
+	if root, err = VerifyChain(chainPEM, roots, domains, time.Now()); err != nil {
+		return nil, nil, -1, err
 	}
-	if root != len(roots)-1 {
-		return nil, nil, fmt.Errorf("cadeia recusada: termina numa raiz antiga, e não na preferida — o emissor ainda não assina com a raiz nova")
-	}
-	return certPEM, chainPEM, nil
+	return certPEM, chainPEM, root, nil
 }
