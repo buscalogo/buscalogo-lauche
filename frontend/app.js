@@ -1367,6 +1367,7 @@ function applyAccountMe(d) {
     setSetupGate(true, "register");
   } else if (!loggedIn) {
     setSetupGate(true, "login");
+    if (d.chave && d.chave !== "ok" && $("#gate-lost-key")?.style.display === "none") showLostKey(true);
   } else {
     setSetupGate(false, "");
   }
@@ -1429,7 +1430,18 @@ Uma cópia da chave atual fica guardada na pasta de dados do BuscaLogo, mas não
 
 Substituir a conta atual mesmo assim?`;
 
-async function registerAccount(username, password) {
+// Sem a chave não há conta atual para abrir: o conselho de baixar o backup não serve.
+const LOST_KEY_WARNING = `A chave da conta deste computador sumiu ou está danificada.
+
+Se você criar outra conta:
+• os domínios .bl e .lo da conta anterior só voltam com o backup dela; a conta nova não consegue alterá-los nem transferi-los;
+• os sites que você publica com esses domínios podem parar de funcionar.
+
+Se você ainda pode encontrar o arquivo do backup, cancele e procure-o antes.
+
+Criar outra conta mesmo assim?`;
+
+async function registerAccount(username, password, warning = REPLACE_WARNING) {
   const send = async (extra) => {
     const r = await fetch("/api/account/register", {
       method: "POST",
@@ -1441,7 +1453,7 @@ async function registerAccount(username, password) {
   };
   let { r, d } = await send({});
   if (r.status === 409 && d.conta_existente) {
-    if (!window.confirm(REPLACE_WARNING)) throw new Error("Nada foi mudado: a conta atual continua neste computador. Entre com ela ou restaure o backup.");
+    if (!window.confirm(warning)) throw new Error("Nada foi mudado: nenhuma conta foi criada. Entre com a conta deste computador ou restaure o backup dela.");
     ({ r, d } = await send({ substituir_conta: true }));
   }
   if (!r.ok || d.ok === false) throw new Error(d.error || "falha no cadastro");
@@ -1521,6 +1533,30 @@ async function accountLogout() {
   toast("Sessão encerrada — faça login para continuar");
 }
 
+// A saída de quem não tem backup só aparece quando a chave deste computador não serve.
+function showLostKey(lost) {
+  const box = $("#gate-lost-key");
+  if (box) box.style.display = lost ? "block" : "none";
+  if (lost) openBackupForm("#gate-import-file");
+}
+
+async function gateNewAccount() {
+  const username = $("#gate-new-username")?.value?.trim();
+  const password = $("#gate-new-password")?.value || "";
+  showGateLoginMsg("");
+  if (password !== ($("#gate-new-password-confirm")?.value || "")) {
+    showGateLoginMsg("As senhas não coincidem", true);
+    return;
+  }
+  try {
+    const d = await registerAccount(username, password, LOST_KEY_WARNING);
+    applyAccountMe(d.me || { logged_in: true, user: d.user, signing: true, has_account: true });
+    toast("Conta criada — baixe o backup com a chave!", 5000);
+  } catch (e) {
+    showGateLoginMsg(String(e.message || e), true);
+  }
+}
+
 async function gateLogin() {
   const username = $("#gate-login-username")?.value?.trim();
   const password = $("#gate-login-password")?.value || "";
@@ -1533,7 +1569,7 @@ async function gateLogin() {
       body: JSON.stringify({ username, password }),
     });
     const d = await r.json();
-    if (d.chave_ausente) openBackupForm("#gate-import-file");
+    if (d.chave_ausente) showLostKey(true);
     if (!r.ok) throw new Error(d.error || "falha no login");
     applyAccountMe(d.me || { logged_in: true, user: d.user, signing: true, has_account: true });
     toast("Login ok — sistema liberado");
@@ -2654,6 +2690,7 @@ document.addEventListener("click", (ev) => {
   if (ev.target.id === "setup-import") setupImport();
   if (ev.target.id === "gate-login") gateLogin();
   if (ev.target.id === "gate-import") gateImport();
+  if (ev.target.id === "gate-new-account") gateNewAccount();
   if (ev.target.id === "ext-launch-chrome") launchExtension("chrome");
   if (ev.target.id === "ext-launch-firefox") launchExtension("firefox");
   if (ev.target.id === "ext-shortcut-chrome") createChromeShortcut();

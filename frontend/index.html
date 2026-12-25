@@ -171,6 +171,24 @@
         <button id="gate-import" class="btn" type="button">Importar e continuar</button>
       </div>
     </details>
+    <div id="gate-lost-key" style="display:none;text-align:left;margin-top:12px">
+      <p class="hint">A chave da conta deste computador não foi encontrada ou está danificada. Restaure o backup acima para continuar com a mesma conta.</p>
+      <details>
+        <summary style="cursor:pointer;font-weight:600;font-size:13px">Não tenho o backup: criar outra conta</summary>
+        <div class="form" style="margin-top:10px;gap:10px">
+          <label>Usuário
+            <input id="gate-new-username" type="text" autocomplete="username" minlength="2" placeholder="pode ser o mesmo de antes">
+          </label>
+          <label>Senha
+            <input id="gate-new-password" type="password" autocomplete="new-password" minlength="6" placeholder="mín. 6 caracteres">
+          </label>
+          <label>Confirmar senha
+            <input id="gate-new-password-confirm" type="password" autocomplete="new-password" minlength="6" placeholder="repita a senha">
+          </label>
+          <button id="gate-new-account" class="btn" type="button">Criar outra conta</button>
+        </div>
+      </details>
+    </div>
     <p id="gate-login-msg" class="hint" style="margin:12px 0 0;display:none"></p>
   </div>
 </div>

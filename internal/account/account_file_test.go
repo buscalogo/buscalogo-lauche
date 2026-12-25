@@ -48,8 +48,8 @@ func TestRegisterFileBackend(t *testing.T) {
 		t.Fatalf("login mismatch %+v", u2)
 	}
 
-	_, _, err = s2.Register("akira", "outro12", true)
+	_, _, err = s2.Register("akira", "outro12", false)
 	if err == nil {
-		t.Fatal("esperava username em uso")
+		t.Fatal("esperava recusa: já há uma conta")
 	}
 }

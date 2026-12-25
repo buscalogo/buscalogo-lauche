@@ -26,6 +26,9 @@ import (
 // ErrContaExiste recusa criar uma conta por cima da que já está neste computador.
 var ErrContaExiste = errors.New("este computador já tem uma conta, e os domínios dela só podem ser mudados com a chave que está aqui; entre com essa conta ou restaure o backup dela")
 
+// ErrChaveDanificada recusa entrar quando o arquivo da chave existe, mas não serve.
+var ErrChaveDanificada = errors.New("a chave desta conta está danificada ou ilegível neste computador; restaure o backup da conta (arquivo salvo com “Baixar backup + chave”)")
+
 // ErrSemChave recusa entrar quando a chave da conta sumiu do computador.
 var ErrSemChave = errors.New("a chave desta conta não está neste computador, e sem ela não dá para entrar nem cuidar dos domínios; restaure o backup da conta (arquivo salvo com “Baixar backup + chave”)")
 
@@ -360,6 +363,34 @@ func (s *Service) desfazCadastro(doc, anterior *userDoc) {
 	}
 }
 
+// chaveDoTexto lê a chave em hexadecimal e confere se as duas metades dela combinam.
+func chaveDoTexto(texto string) (ed25519.PrivateKey, error) {
+	raw, err := hex.DecodeString(strings.TrimSpace(texto))
+	if err != nil || len(raw) != ed25519.PrivateKeySize || !bytes.Equal(raw, ed25519.NewKeyFromSeed(raw[:ed25519.SeedSize])) {
+		return nil, errors.New("chave privada inválida")
+	}
+	return ed25519.PrivateKey(raw), nil
+}
+
+// situacaoDaChave diz se dá para entrar com a chave deste computador: "ok", "ausente",
+// "danificada" ou "outra", quando ela não é de nenhum cadastro. A tela de entrada usa isto para
+// oferecer uma saída a quem não tem backup.
+func (s *Service) situacaoDaChave() string {
+	priv, err := readPrivateKey()
+	if errors.Is(err, os.ErrNotExist) {
+		return "ausente"
+	}
+	if err != nil {
+		return "danificada"
+	}
+	docs, err := s.cadastros()
+	pub := hex.EncodeToString(priv.Public().(ed25519.PublicKey))
+	if err == nil && len(docs) > 0 && !slices.ContainsFunc(docs, func(d *userDoc) bool { return d.PublicKey == "" || d.PublicKey == pub }) {
+		return "outra"
+	}
+	return "ok"
+}
+
 func readPrivateKey() (ed25519.PrivateKey, error) {
 	path, err := keyPath()
 	if err != nil {
@@ -369,14 +400,7 @@ func readPrivateKey() (ed25519.PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	raw, err := hex.DecodeString(strings.TrimSpace(string(b)))
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) != ed25519.PrivateKeySize {
-		return nil, fmt.Errorf("chave privada inválida")
-	}
-	return ed25519.PrivateKey(raw), nil
+	return chaveDoTexto(string(b))
 }
 
 // cadastros devolve todos os cadastros deste computador.
@@ -712,9 +736,10 @@ func (s *Service) Register(username, password string, substituir bool) (*PublicU
 		return nil, "", err
 	}
 
+	// Ao substituir, o nome da conta anterior pode ser reaproveitado: entrar confere a chave.
 	if existing, err := s.findByUsername(username); err != nil {
 		return nil, "", err
-	} else if len(existing) > 0 {
+	} else if len(existing) > 0 && !substituir {
 		return nil, "", fmt.Errorf("username já está em uso")
 	}
 
@@ -779,7 +804,7 @@ func (s *Service) Login(username, password string) (*PublicUser, string, error) 
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, "", ErrSemChave
 		}
-		return nil, "", fmt.Errorf("a chave desta conta está danificada ou ilegível neste computador; restaure o backup da conta")
+		return nil, "", ErrChaveDanificada
 	}
 	// Entre cadastros com o mesmo nome e a mesma senha, vale o que é da chave deste computador.
 	want := hex.EncodeToString(priv.Public().(ed25519.PublicKey))
@@ -853,6 +878,11 @@ func (s *Service) Me() map[string]any {
 		"locked":         !loggedIn,
 		"storage":        s.StorageBackend(),
 	}
+	if loggedIn {
+		out["chave"] = "ok"
+	} else if has {
+		out["chave"] = s.situacaoDaChave()
+	}
 	if u := s.Current(); u != nil {
 		out["user"] = u
 		out["signing"] = true
@@ -925,11 +955,10 @@ func chaveDoBackup(b *Backup) (ed25519.PrivateKey, error) {
 	if texto == "" {
 		return nil, nil
 	}
-	raw, err := hex.DecodeString(texto)
-	if err != nil || len(raw) != ed25519.PrivateKeySize || !bytes.Equal(raw, ed25519.NewKeyFromSeed(raw[:ed25519.SeedSize])) {
+	priv, err := chaveDoTexto(texto)
+	if err != nil {
 		return nil, errors.New("a chave dentro deste backup está danificada; use outra cópia do backup")
 	}
-	priv := ed25519.PrivateKey(raw)
 	if pub := strings.TrimSpace(b.User.PublicKey); pub != "" && !strings.EqualFold(pub, hex.EncodeToString(priv.Public().(ed25519.PublicKey))) {
 		return nil, errors.New("a chave dentro deste backup não é a da conta indicada nele; use outra cópia do backup")
 	}

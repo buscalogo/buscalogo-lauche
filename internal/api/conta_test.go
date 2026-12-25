@@ -88,3 +88,18 @@ func TestRotaDeEntradaAvisaQueFaltaAChave(t *testing.T) {
 		t.Error("a entrada criou uma chave")
 	}
 }
+
+func TestRotaDeEntradaAvisaChaveDanificada(t *testing.T) {
+	chave, chama := comConta(t, "127.0.0.1:9970")
+	const corpo = `{"username":"akira","password":"secret12"}`
+	if w, d := chama(pedido{"POST", "/api/account/register", corpo, "", painel}); w.Code != 200 {
+		t.Fatal(d)
+	}
+	if err := os.WriteFile(chave, []byte("xx"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w, d := chama(pedido{"POST", "/api/account/login", corpo, "", painel})
+	if w.Code != 409 || d["chave_ausente"] != true || d["chave_danificada"] != true {
+		t.Errorf("%d %v", w.Code, d)
+	}
+}

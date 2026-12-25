@@ -356,3 +356,64 @@ func TestEntrarComNomeRepetido(t *testing.T) {
 		}
 	}
 }
+
+// Quem perdeu a chave e não tem backup precisa de uma saída: outra conta, até com o mesmo nome.
+func TestSemChaveESemBackupTemSaida(t *testing.T) {
+	for nome, estraga := range map[string]func(string) error{
+		"ausente":    os.Remove,
+		"danificada": func(p string) error { return os.WriteFile(p, []byte("xx"), 0o600) },
+		// Os bytes certos com a metade pública trocada também não servem para assinar.
+		"adulterada": func(p string) error {
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(p, append(b[:64:64], bytes.Repeat([]byte("0"), 64)...), 0o600)
+		},
+	} {
+		t.Run(nome, func(t *testing.T) {
+			s, chave, _ := comConta(t)
+			if me := s.Me(); me["chave"] != "ok" {
+				t.Errorf("com a chave: %v", me["chave"])
+			}
+			if err := estraga(chave); err != nil {
+				t.Fatal(err)
+			}
+			novo := New(nil, nil)
+			quer, situacao := ErrChaveDanificada, "danificada"
+			if nome == "ausente" {
+				quer, situacao = ErrSemChave, "ausente"
+			}
+			if _, _, err := novo.Login("akira", "secret12"); !errors.Is(err, quer) {
+				t.Fatalf("veio %v", err)
+			}
+			if me := novo.Me(); me["chave"] != situacao || me["locked"] != true {
+				t.Errorf("situação: %v", me)
+			}
+			if _, _, err := novo.Register("akira", "secret34", false); !errors.Is(err, ErrContaExiste) {
+				t.Fatalf("sem confirmação: %v", err)
+			}
+			if _, _, err := novo.Register("akira", "secret34", true); err != nil {
+				t.Fatalf("mesmo nome: %v", err)
+			}
+			if _, _, err := New(nil, nil).Login("akira", "secret34"); err != nil {
+				t.Errorf("a conta nova não entra: %v", err)
+			}
+			if n := len(separadas(t, chave)); nome != "ausente" && n != 1 {
+				t.Errorf("o arquivo anterior não foi guardado: %d", n)
+			}
+		})
+	}
+}
+
+// A chave de um cadastro que não está aqui também prende a pessoa na entrada.
+func TestChaveSemCadastroApareceNaSituacao(t *testing.T) {
+	_, outra := backupDe(t, "joana")
+	_, chave, _ := comConta(t)
+	if err := os.WriteFile(chave, outra, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if me := New(nil, nil).Me(); me["chave"] != "outra" {
+		t.Errorf("situação: %v", me["chave"])
+	}
+}

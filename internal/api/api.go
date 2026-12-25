@@ -942,8 +942,9 @@ func (s *Server) handleAccountLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, token, err := s.account.Login(body.Username, body.Password)
-	if errors.Is(err, account.ErrSemChave) {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "chave_ausente": true})
+	if errors.Is(err, account.ErrSemChave) || errors.Is(err, account.ErrChaveDanificada) {
+		// chave_ausente: não há chave utilizável; a tela oferece o backup ou outra conta.
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "chave_ausente": true, "chave_danificada": errors.Is(err, account.ErrChaveDanificada)})
 		return
 	}
 	if err != nil {
