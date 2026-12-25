@@ -43,7 +43,8 @@ type Policy struct {
 	Date       string            `json:"date"`
 	Issuer     []byte            `json:"issuer"`
 	IssuerURLs []string          `json:"issuer_urls"`
-	Accepted   map[string][]byte `json:"accepted"` // domínio → RequestHash do REGISTER aceito
+	CAURLs     []string          `json:"ca_urls,omitempty"` // onde pedir os certificados
+	Accepted   map[string][]byte `json:"accepted"`          // domínio → RequestHash do REGISTER aceito
 
 	raw []byte
 }

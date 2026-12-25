@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -228,4 +231,84 @@ func TestSignAndApplyPedeAoEmissor(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.wantIP(e, "eu.bl", "200::1")
+}
+
+// rulesWithCA assina regras que informam onde pedir os certificados.
+func (m *mesh) rulesWithCA(cas ...string) []byte {
+	m.t.Helper()
+	signed, err := SignPolicy(Policy{Seq: 1, Issuer: m.issuer.Public().(ed25519.PublicKey), IssuerURLs: []string{"http://x"}, CAURLs: cas}, m.root)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	return signed
+}
+
+func TestPoliticaComEnderecoDosCertificados(t *testing.T) {
+	m := newMesh(t)
+	p, err := OpenPolicy(m.rulesWithCA("http://[200::1]:4410"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(p.CAURLs, []string{"http://[200::1]:4410"}) {
+		t.Errorf("endereço dos certificados: %q", p.CAURLs)
+	}
+}
+
+func TestPoliticaAntigaContinuaValendo(t *testing.T) {
+	signed, err := os.ReadFile("politica.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := OpenPolicy(signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.CAURLs != nil {
+		t.Errorf("regras sem ca_urls abriram com %q", p.CAURLs)
+	}
+}
+
+func TestProgramaAntigoRepassaRegrasNovas(t *testing.T) {
+	m := newMesh(t)
+	signed := m.rulesWithCA("http://[200::1]:4410")
+
+	// Cópia da Policy de um programa ≤ 0.1.32, que não conhece ca_urls.
+	type oldPolicy struct {
+		Seq        uint64            `json:"seq"`
+		Date       string            `json:"date"`
+		Issuer     []byte            `json:"issuer"`
+		IssuerURLs []string          `json:"issuer_urls"`
+		Accepted   map[string][]byte `json:"accepted"`
+	}
+	// Como o programa antigo abre: confere a assinatura, lê o conteúdo e repassa o envelope,
+	// sem assinar nada de novo.
+	var s signedPolicy
+	if err := json.Unmarshal(signed, &s); err != nil {
+		t.Fatal(err)
+	}
+	if !ed25519.Verify(m.root.Public().(ed25519.PublicKey), append([]byte(policyContext), s.Payload...), s.Signature) {
+		t.Fatal("assinatura não confere no programa antigo")
+	}
+	var old oldPolicy
+	if err := json.Unmarshal(s.Payload, &old); err != nil {
+		t.Fatal(err)
+	}
+	if old.Seq != 1 || !slices.Equal(old.IssuerURLs, []string{"http://x"}) {
+		t.Fatalf("programa antigo leu errado: %+v", old)
+	}
+	relayed, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	p, err := OpenPolicy(relayed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(p.CAURLs, []string{"http://[200::1]:4410"}) {
+		t.Errorf("ca_urls se perdeu no repasse: %q", p.CAURLs)
+	}
+	if !bytes.Equal(p.Raw(), relayed) {
+		t.Error("o arquivo repassado mudou")
+	}
 }
