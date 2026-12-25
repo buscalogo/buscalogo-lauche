@@ -53,6 +53,7 @@ func main() {
 	buf.SetEcho(true) // systemd/PM2/stdout vê sync e rede
 	log.Printf("BuscaLogo Registry Node (home=%s)", home)
 	buf.Infof("registry", "Registry Node iniciando (home=%s)", home)
+	buf.Infof("ca", "raízes embutidas (SHA-256): %s", strings.Join(ca.EmbeddedRootFingerprints(), ", "))
 	buf.Infof("registry", "API: http://%s", cfg.API.Listen)
 	buf.Infof("registry", "modo: Ygg + ledger/gossip + sites + DNS (sem scraper/CouchDB/P2P busca)")
 	buf.Infof("registry", "logs: journalctl -u buscalogo-registry -f | pm2 logs | curl http://%s/api/logs/recent?n=50", cfg.API.Listen)

@@ -8,7 +8,10 @@ import (
 	"strconv"
 )
 
-//go:embed all:certs
+// O padrão só alcança rootCA.pem e nomes terminados em número (rootCA-2.pem). Uma chave
+// esquecida na pasta (rootCA-key.pem, rootCA-2-key.pem) não vai para dentro do programa.
+//
+//go:embed certs/rootC*[A0-9].pem
 var embeddedCerts embed.FS
 
 // nomeDeRaiz aceita só rootCA.pem e rootCA-<número>.pem (nunca, por exemplo, rootCA-key.pem).
@@ -18,6 +21,11 @@ var nomeDeRaiz = regexp.MustCompile(`^rootCA(?:-([0-9]+))?\.pem$`)
 // rootCA-2.pem, rootCA-3.pem… A última é a preferida.
 func EmbeddedRootsPEM() [][]byte {
 	return rootsFrom(embeddedCerts)
+}
+
+// EmbeddedRootFingerprints devolve o SHA-256 (hex minúsculo do DER) de cada raiz embutida.
+func EmbeddedRootFingerprints() []string {
+	return rootFingerprints(bundlePEM(EmbeddedRootsPEM()))
 }
 
 // EmbeddedRootPEM devolve a primeira raiz embutida, se houver.

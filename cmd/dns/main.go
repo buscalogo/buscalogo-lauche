@@ -116,6 +116,7 @@ func runClient(o clientOptions, stop <-chan struct{}) {
 	buf.SetEcho(true)
 	log.Printf("BuscaLogo DNS (home=%s)", home)
 	buf.Infof("dns-client", "BuscaLogo DNS iniciando (home=%s)", home)
+	buf.Infof("ca", "raízes embutidas (SHA-256): %s", strings.Join(ca.EmbeddedRootFingerprints(), ", "))
 	buf.Infof("dns-client", "perfil: mesh Ygg + ledger (leitura) + DNS .bl/.lo + rootCA — sem conta, scraper, busca P2P ou sites")
 	buf.Infof("dns-client", "painel: http://%s", cfg.API.Listen)
 	buf.Infof("dns-client", "resolver: %s:%d (modo=%s)", cfg.DNS.Listen, cfg.DNS.Port, cfg.DNS.Mode)

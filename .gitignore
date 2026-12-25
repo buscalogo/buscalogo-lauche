@@ -18,8 +18,7 @@ data/
 # Nunca versionar chave da CA (público rootCA.pem pode ir em internal/ca/certs/)
 **/rootCA-key.pem
 internal/ca/certs/*-key.pem
-# *.pem abaixo ignora tudo; liberar só o certificado público embutido no Agent/deb
-!internal/ca/certs/rootCA.pem
+# As raízes públicas são liberadas mais abaixo, depois do *.pem que ignora tudo.
 
 # --- Binários embutidos (make assets / make assets-couchdb) ---
 assets/linux/coredns
@@ -85,8 +84,11 @@ extension/*.pem
 extension/chrome.pem
 *.pem
 !assets/**/*.pem
+# Raízes públicas embutidas nos programas: rootCA.pem, rootCA-2.pem, rootCA-3.pem…
 !internal/ca/certs/rootCA.pem
-
+!internal/ca/certs/rootCA-[0-9]*.pem
+# Tem de vir depois das liberações acima: chave privada nunca entra no Git.
+*-key.pem
 
 # --- Neutralino desktop ---
 desktop/buscalogo-desktop/bin/

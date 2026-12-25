@@ -126,7 +126,11 @@ func runAgent(stop <-chan struct{}, headless bool) error {
 	log.Printf("Scraper: nativo Go → %s (enabled=%v)", scrapeBackend, cfg.Scraper.Enabled)
 	log.Printf("P2P busca: %d signaling(s) (enabled=%v)", len(cfg.P2P.SignalingURLs), cfg.P2PEnabled())
 
+	raizes := strings.Join(ca.EmbeddedRootFingerprints(), ", ")
+	log.Printf("raízes embutidas (SHA-256): %s", raizes)
+
 	buf.Infof("agent", "BuscaLogo Agent iniciando (home=%s)", home)
+	buf.Infof("ca", "raízes embutidas (SHA-256): %s", raizes)
 	buf.Infof("agent", "API painel: http://%s", cfg.API.Listen)
 	buf.Infof("agent", "DNS resolver: %s:%d (modo=%s)", cfg.DNS.Listen, cfg.DNS.Port, cfg.DNS.Mode)
 	buf.Infof("agent", "Web sites: %s:%d (fallback 8080 se sem permissão)", cfg.Web.Listen, webPort)

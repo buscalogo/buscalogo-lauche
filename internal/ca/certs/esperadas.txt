@@ -1,0 +1,7 @@
+# Raízes que os programas têm de embutir: SHA-256 do certificado (DER), em hexadecimal
+# minúsculo, uma por linha. O teste TestRaizesEmbutidasSaoAsEsperadas compara esta lista com os
+# arquivos rootCA*.pem desta pasta, e a publicação para se houver diferença.
+# Para ver a de um arquivo: openssl x509 -in rootCA-2.pem -outform DER | sha256sum
+
+# rootCA.pem — a original, de 01/08/2026
+d5eb2ebf7eb818c25ba2e2b9a87de75c2e9b033b462f8e27ec86eb82c9218dac

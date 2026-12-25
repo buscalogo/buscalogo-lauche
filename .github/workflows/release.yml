@@ -52,6 +52,9 @@ jobs:
           echo "version=$V" >> "$GITHUB_OUTPUT"
           echo "Using VERSION=$V"
 
+      - name: Conferir as raízes embutidas (certs/esperadas.txt)
+        run: go test -count=1 -v -run '^(TestRaizesEmbutidasSaoAsEsperadas|TestNenhumaChavePrivadaEmbutida)$' ./internal/ca
+
       - name: Build assets and package
         run: |
           test -f extension/chrome/manifest.json
@@ -224,6 +227,10 @@ jobs:
           npm install -g @neutralinojs/neu
           dotnet tool install --global wix --version 5.0.2
           echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+
+      - name: Conferir as raízes embutidas (certs/esperadas.txt)
+        shell: bash
+        run: go test -count=1 -v -run '^(TestRaizesEmbutidasSaoAsEsperadas|TestNenhumaChavePrivadaEmbutida)$' ./internal/ca
 
       - name: Fetch Windows assets (ygg + coredns + wintun)
         shell: bash
