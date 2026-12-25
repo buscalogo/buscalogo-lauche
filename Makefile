@@ -18,7 +18,7 @@ ifneq ($(strip $(REGISTRY_YGG_IP)),)
 LDFLAGS  += -X buscalogo-agent/internal/config.DefaultRegistryYggIP=$(REGISTRY_YGG_IP)
 endif
 
-YGG_VERSION := 0.5.14
+YGG_VERSION := 0.5.16
 DNS_VERSION := 1.14.4
 COUCH_VERSION := 3.5.2
 # CouchDB sempre ~jammy (glibc 2.35): roda em Ubuntu 22.04/24.04/26.04 e Debian 12+.

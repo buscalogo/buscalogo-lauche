@@ -8,7 +8,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 VERSION="${VERSION:-$(tr -d ' \n' < VERSION)}"
 LDFLAGS="${LDFLAGS:-}"
-YGG_VERSION="${YGG_VERSION:-0.5.14}"
+YGG_VERSION="${YGG_VERSION:-0.5.16}"
 MAKENSIS="${MAKENSIS:-makensis}"
 PACK=packaging/dns-windows
 OUT=dist/buscalogo-dns-windows
