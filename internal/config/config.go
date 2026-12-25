@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"buscalogo-agent/internal/ledger"
+	"buscalogo-agent/internal/guarda"
 	"buscalogo-agent/internal/paths"
 	"gopkg.in/yaml.v3"
 )
@@ -354,6 +355,10 @@ func loadAtPath(p string) (*Config, error) {
 	}
 	if err != nil {
 		return nil, fmt.Errorf("ler config: %w", err)
+	}
+	// Até a 0.1.33 ela era gravada com leitura para todos; o pacote também a copia assim.
+	if fi, err := os.Stat(p); err == nil && fi.Mode().Perm()&0o077 != 0 {
+		_ = os.Chmod(p, 0o600)
 	}
 	if err := yaml.Unmarshal(data, c); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
@@ -725,7 +730,13 @@ func (c *Config) Save() error {
 	if err := os.MkdirAll(filepath.Dir(c.path), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(c.path, data, 0o644)
+	// A config tem senhas: guarda.Grava deixa o arquivo só para o dono e troca de uma vez. Se ela for
+	// um atalho, vale o arquivo para onde ele aponta.
+	dest := c.path
+	if real, err := filepath.EvalSymlinks(dest); err == nil {
+		dest = real
+	}
+	return guarda.Grava(dest, data)
 }
 
 func (c *Config) Path() string {

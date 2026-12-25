@@ -36,6 +36,7 @@ func Prepara(path string, data []byte) (*Novo, error) {
 
 // Troca põe o conteúdo novo no lugar do arquivo. Se falhar, o arquivo continua como estava.
 func (n *Novo) Troca() error {
+	mantemDono(n.path, n.tmp)
 	if err := os.Rename(n.tmp, n.path); err != nil {
 		return err
 	}
