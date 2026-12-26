@@ -17,31 +17,40 @@ tem() { command -v "$1" >/dev/null 2>&1; }
 
 painel() { xdg-open "$PAINEL" >/dev/null 2>&1; }
 
+# Mostra a janela de aviso. Falso se o programa que a mostraria nem abriu.
+mostra() {
+	"$@"
+	resposta=$?
+	if [ $resposta -eq 0 ] && [ -n "$oferece" ]; then painel; fi
+	[ $resposta -le 1 ]
+}
+
 # $1 = texto; $2 = "painel", se ele pode ser oferecido.
 avisa() {
 	echo "$1" >&2
 	unset GDK_BACKEND
 	titulo="BuscaLogo Agent"
+	oferece=$2
 	if tem zenity; then
-		if [ -z "$2" ]; then
-			zenity --warning --no-markup --width=440 --title="$titulo" --text="$1"
-		elif zenity --question --no-markup --width=440 --title="$titulo" --text="$1" \
-			--ok-label="Abrir o painel" --cancel-label="Fechar"; then
-			painel
+		if [ -n "$oferece" ]; then
+			mostra zenity --question --no-markup --title="$titulo" --text="$1" \
+				--ok-label="Abrir o painel" --cancel-label="Fechar" && return
+		else
+			mostra zenity --warning --no-markup --title="$titulo" --text="$1" && return
 		fi
-	elif tem kdialog; then
-		if [ -z "$2" ]; then
-			kdialog --title "$titulo" --sorry "$1"
-		elif kdialog --title "$titulo" --yesno "$1" --yes-label "Abrir o painel" --no-label "Fechar"; then
-			painel
-		fi
-	elif tem notify-send; then
-		notify-send --urgency=critical --icon="$DIR/buscalogo-agent.png" "$titulo" "$1"
-	elif tem xmessage; then
-		xmessage -center "$1"
-	elif [ -n "$2" ]; then
-		painel
 	fi
+	if tem kdialog; then
+		if [ -n "$oferece" ]; then
+			mostra kdialog --title "$titulo" --yes-label "Abrir o painel" --no-label "Fechar" --yesno "$1" && return
+		else
+			mostra kdialog --title "$titulo" --sorry "$1" && return
+		fi
+	fi
+	if tem notify-send; then
+		notify-send --urgency=critical --icon="$DIR/buscalogo-agent.png" "$titulo" "$1" && return
+	fi
+	if tem xmessage; then xmessage -center "$1" && return; fi
+	if [ -n "$oferece" ]; then painel; fi
 }
 
 "$DIR/buscalogo-agent" "$@"
@@ -62,10 +71,12 @@ done
 if atende; then
 	avisa "A janela do BuscaLogo Agent não abriu. O motivo mais comum é o driver de vídeo.
 
-O Agent está funcionando sem ela, e os sites .bl e .lo continuam abrindo. Para mexer nele ou procurar uma atualização, use o painel no navegador:
+O Agent está funcionando sem ela, e os sites .bl e .lo continuam abrindo.
+Para mexer nele ou procurar uma atualização, use o painel no navegador:
 $PAINEL" painel
 else
-	avisa "O BuscaLogo Agent não abriu, nem a janela nem o programa que faz os sites .bl funcionarem.
+	avisa "O BuscaLogo Agent não abriu, nem a janela nem
+o programa que faz os sites .bl funcionarem.
 
 Reinicie o computador. Se continuar, instale o BuscaLogo Agent de novo." ""
 fi

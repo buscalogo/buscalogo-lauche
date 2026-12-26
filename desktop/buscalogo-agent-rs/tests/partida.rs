@@ -77,6 +77,21 @@ fn janela_que_nao_abre_deixa_o_agent_e_o_aviso() {
 }
 
 #[test]
+fn aviso_que_nao_abre_passa_para_o_seguinte() {
+    let ouvinte = TcpListener::bind("127.0.0.1:0").unwrap();
+    let i = Instalado::novo("aviso", "exit 1", ouvinte.local_addr().unwrap().port());
+    // Sem as bibliotecas do vídeo, o zenity também não abre.
+    i.programa("bin/zenity", "#!/bin/sh\nexit 127\n");
+    i.programa(
+        "bin/kdialog",
+        &format!("#!/bin/sh\necho \"$@\" > '{}'\nexit 1\n", i.0.join("aviso").display()),
+    );
+    assert_eq!(i.abre(), Some(1));
+    assert!(i.le("aviso").contains("O Agent está funcionando sem ela"), "{}", i.le("aviso"));
+    assert!(i.le("abriu").is_empty(), "a pessoa só fechou o aviso");
+}
+
+#[test]
 fn nao_diz_que_funciona_quando_nem_o_agent_abriu() {
     let livre = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let i = Instalado::novo("nada", "exit 1", livre);
