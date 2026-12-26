@@ -109,12 +109,19 @@
   <button class="tab" data-tab="logs">Logs</button>
 </nav>
 
-<!-- Gate: sem conta = cadastro; com conta sem login = login -->
+<!-- Gate: sem conta = cadastro; com conta sem login = login; sem resposta do Agent = espera -->
 <div id="setup-gate" class="setup-gate" style="display:none" aria-hidden="true">
-  <div class="setup-gate-card" id="setup-panel-register">
+  <div class="setup-gate-card" id="setup-panel-wait" style="display:none" role="status">
     <img src="/logo.png" alt="BuscaLogo" width="56" height="56">
-    <h2>Crie sua conta</h2>
-    <p>No primeiro uso é obrigatório cadastrar uma conta local. Os scrapes serão assinados com sua chave — assim quem busca sabe de quem é o índice.</p>
+    <h2>Só um momento</h2>
+    <p id="setup-wait-msg">Não foi possível consultar a conta. Tentando de novo…</p>
+    <p class="hint">Isso não quer dizer que a sua conta foi apagada. Esta tela some sozinha quando o BuscaLogo responder.</p>
+  </div>
+
+  <div class="setup-gate-card" id="setup-panel-register" style="display:none">
+    <img src="/logo.png" alt="BuscaLogo" width="56" height="56">
+    <h2 id="setup-title">Crie sua conta</h2>
+    <p id="setup-intro">No primeiro uso é obrigatório cadastrar uma conta local. Os scrapes serão assinados com sua chave — assim quem busca sabe de quem é o índice.</p>
     <p id="setup-orphan-key" class="hint" style="display:none;text-align:left">Este computador tem a chave de uma conta, mas não o cadastro dela. Se você tem o arquivo do backup, restaure-o em “Já tenho backup JSON”, abaixo. Criar outra conta deixa a chave atual de lado, com os domínios registrados com ela.</p>
     <div class="form" style="gap:10px;text-align:left">
       <label>Usuário
@@ -147,8 +154,8 @@
 
   <div class="setup-gate-card" id="setup-panel-login" style="display:none">
     <img src="/logo.png" alt="BuscaLogo" width="56" height="56">
-    <h2>Entrar</h2>
-    <p>Faça login para liberar o Agent. Seus scrapes serão assinados com a chave desta conta.</p>
+    <h2>Entre com sua senha</h2>
+    <p>Este computador já tem uma conta. Entre nela para liberar o Agent. Seus scrapes serão assinados com a chave desta conta.</p>
     <div class="form" style="gap:10px;text-align:left">
       <label>Usuário
         <input id="gate-login-username" type="text" autocomplete="username" minlength="2" placeholder="seu usuário">

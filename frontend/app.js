@@ -1011,6 +1011,8 @@ function setSetupGate(locked, mode) {
   gate.setAttribute("aria-hidden", locked ? "false" : "true");
   const reg = $("#setup-panel-register");
   const login = $("#setup-panel-login");
+  const wait = $("#setup-panel-wait");
+  if (wait) wait.style.display = locked && mode === "wait" ? "block" : "none";
   if (reg) reg.style.display = locked && mode === "register" ? "block" : "none";
   if (login) login.style.display = locked && mode === "login" ? "block" : "none";
 }
@@ -1354,8 +1356,35 @@ function applyDNSProfile() {
   refreshCAStatus();
 }
 
+// A resposta diz mesmo se há conta? Só vale como "não há" quando o Agent afirma isso; uma falha
+// nunca pode virar convite para criar outra conta.
+function accountIsKnown(d) {
+  if (!d || typeof d !== "object" || d.conta_indisponivel === true) return false;
+  if (d.profile === "dns" || d.account_disabled === true || d.logged_in === true || d.has_account === true) return true;
+  return d.has_account === false && typeof d.setup_required === "boolean";
+}
+
+let accountRetry = 0;
+function waitForAccount(d) {
+  clearTimeout(accountRetry);
+  accountRetry = setTimeout(refreshAccountInfo, 2000);
+  if (dnsProfileApplied) return; // o cliente só-DNS não tem conta
+  const why = d?.conta_indisponivel === true && d.error ? String(d.error) : "";
+  const msg = $("#setup-wait-msg");
+  if (msg) {
+    msg.textContent = why
+      ? `${why[0].toUpperCase()}${why.slice(1)}. Tentando de novo…`
+      : "Não foi possível consultar a conta. Tentando de novo…";
+  }
+  setSetupGate(true, "wait");
+}
+
 function applyAccountMe(d) {
-  d = d || {};
+  if (!accountIsKnown(d)) {
+    waitForAccount(d);
+    return;
+  }
+  clearTimeout(accountRetry);
   if (d.profile === "dns" || d.account_disabled === true) {
     applyDNSProfile();
     setSetupGate(false, "");
@@ -1366,7 +1395,7 @@ function applyAccountMe(d) {
   // Pela rede, antes de entrar, a situação da chave não vem: fica a última conhecida.
   if (loggedIn) setKeyState("ok");
   else if (d.chave) setKeyState(d.chave);
-  else if (!hasAccount) setKeyState("");
+  else if (!hasAccount) setKeyState(d.setup_required ? "" : "sem_cadastro");
   if (!hasAccount) {
     setSetupGate(true, "register");
   } else if (!loggedIn) {
@@ -1396,25 +1425,24 @@ function applyAccountMe(d) {
   }
 }
 
+// Devolve a resposta do Agent, ou null quando não deu para saber da conta (e aí tenta de novo sozinho).
 async function refreshAccountInfo() {
+  let d = null;
   try {
     const r = await fetch("/api/account/me", { credentials: "same-origin" });
-    const d = await r.json();
-    applyAccountMe(d);
-    return d;
-  } catch {
-    // Sem CouchDB ainda: mantém gate até conseguir consultar
-    applyAccountMe({ logged_in: false, has_account: false, setup_required: true });
-    return null;
-  }
+    if (r.ok) d = await r.json();
+  } catch {} // Agent parado ou reiniciando, ou resposta que não é JSON
+  applyAccountMe(d);
+  return accountIsKnown(d) ? d : null;
 }
 
 async function bootAccountGate() {
   let d = await refreshAccountInfo();
-  // Restart: CouchDB/sessão podem demorar — retenta enquanto gate pede login.
-  for (let i = 0; i < 12; i++) {
-    if (d && d.logged_in === true) return d;
-    if (d && d.has_account === false) return d; // cadastro real
+  // Restart: CouchDB/sessão podem demorar. Sem resposta, espera o quanto for preciso; com conta e
+  // sem sessão, pergunta por mais alguns segundos.
+  for (let i = 0; i < 12; ) {
+    if (d && (d.logged_in === true || d.has_account === false)) return d;
+    if (d) i++;
     await new Promise(r => setTimeout(r, 1000));
     d = await refreshAccountInfo();
   }
@@ -1471,6 +1499,11 @@ function setKeyState(state) {
   if (box) box.style.display = lost ? "block" : "none";
   const orphan = $("#setup-orphan-key");
   if (orphan) orphan.style.display = state === "sem_cadastro" ? "block" : "none";
+  // Com a chave de uma conta aqui, não é o primeiro uso: a tela oferece o backup.
+  const title = $("#setup-title");
+  if (title) title.textContent = state === "sem_cadastro" ? "Restaure sua conta" : "Crie sua conta";
+  const intro = $("#setup-intro");
+  if (intro) intro.style.display = state === "sem_cadastro" ? "none" : "";
   if (lost && !wasLost) openBackupForm("#gate-import-file");
   if (!lost && wasLost) {
     for (const id of ["#gate-new-password", "#gate-new-password-confirm"]) if ($(id)) $(id).value = "";

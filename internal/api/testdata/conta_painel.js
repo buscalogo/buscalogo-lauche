@@ -3,7 +3,7 @@
 const assert = require("assert");
 const src = require("fs").readFileSync(process.argv[2], "utf8");
 const a = src.indexOf("function setSetupGate("), b = src.indexOf("// Perfil só-DNS", a);
-const c = src.indexOf("function applyAccountMe("), d = src.indexOf("function saveTextViaShell(");
+const c = src.indexOf("function accountIsKnown("), d = src.indexOf("function saveTextViaShell(");
 assert(a > 0 && b > a && c > b && d > c, "o app.js mudou de forma: ajuste os recortes");
 
 function pagina(agente) {
@@ -13,22 +13,25 @@ function pagina(agente) {
     value: "", textContent: "", style: { display: "none" }, setAttribute() {}, classList: { toggle() {} },
     closest: () => (caixa[s] ??= { open: false }),
   };
-  const p = { $, avisos: [], pedidos: [], aceita: true, mensagens: [] };
+  const p = { $, avisos: [], pedidos: [], aceita: true, mensagens: [], esperas: 0 };
   const window = { confirm: (t) => (p.avisos.push(t.split("\n")[0]), p.aceita) };
   const fetch = async (url, o) => {
     const corpo = o?.body ? JSON.parse(o.body) : null;
     if (corpo) p.pedidos.push(corpo);
-    const [status, json] = agente(url.replace("/api/account/", ""), corpo);
-    return { ok: status < 300, status, json: async () => json };
+    const [status, json] = agente(url.replace("/api/account/", ""), corpo); // um erro aqui é falha de rede
+    return { ok: status < 300, status, json: async () => (typeof json === "string" ? JSON.parse(json) : json) };
   };
   const msg = (t) => p.mensagens.push(t);
   const document = { body: { classList: { toggle() {} } }, querySelector: () => null };
-  const nomes = "applyAccountMe, refreshAccountInfo, gateNewAccount, gateLogin, gateImport, setupRegister";
-  Object.assign(p, new Function("$", "window", "fetch", "document", "toast", "showAccountMsg", "showSetupMsg", "showGateLoginMsg", "applyDNSProfile",
-    `${src.slice(a, b)}\n${src.slice(c, d)}\nreturn { ${nomes} };`)(
-    $, window, fetch, document, () => {}, msg, msg, msg, () => {}));
+  const espera = (f) => (p.esperas++, setTimeout(f, 1)); // o relógio do painel, sem a demora
+  const nomes = "applyAccountMe, refreshAccountInfo, bootAccountGate, gateNewAccount, gateLogin, gateImport, setupRegister";
+  Object.assign(p, new Function("$", "window", "fetch", "document", "toast", "showAccountMsg", "showSetupMsg", "showGateLoginMsg", "applyDNSProfile", "setTimeout",
+    `let dnsProfileApplied = false;\n${src.slice(a, b)}\n${src.slice(c, d)}\nreturn { ${nomes} };`)(
+    $, window, fetch, document, () => {}, msg, msg, msg, () => {}, espera));
   p.saida = () => $("#gate-lost-key").style.display !== "none";
   p.entrada = () => $("#setup-panel-login").style.display !== "none";
+  p.tela = () => ["register", "login", "wait"].filter((n) => $(`#setup-panel-${n}`).style.display !== "none").join() || ($("#setup-gate").style.display === "none" ? "painel" : "nada");
+  p.convida = () => p.tela() === "register" && $("#setup-title").textContent === "Crie sua conta";
   p.formNova = () => $("#gate-new-username").closest("details");
   return p;
 }
@@ -36,7 +39,7 @@ function pagina(agente) {
 // Agente com o estado da conta: chave é "ok", "ausente"…; cadastro diz se há conta.
 function agente(e) {
   const me = () => ({
-    has_account: e.cadastro, logged_in: e.dentro, user: e.dentro ? { username: "ana" } : undefined,
+    has_account: e.cadastro, logged_in: !!e.dentro, setup_required: !e.cadastro && !e.chave, user: e.dentro ? { username: "ana" } : undefined,
     ...(e.dentro ? { chave: "ok" } : e.chave ? { chave: e.chave } : {}),
   });
   return (rota, corpo) => {
@@ -112,14 +115,59 @@ const preenche = (p) => { for (const c of ["username", "password", "password-con
     const p = pagina(agente(e));
     await p.refreshAccountInfo();
     assert(!p.entrada() && !p.saida() && p.$("#setup-orphan-key").style.display === "block" && p.$("#setup-import-file").closest().open);
+    assert(!p.convida(), "convidou a criar conta com a chave de outra no computador");
     p.aceita = false; await p.setupRegister();
     assert.match(p.avisos[0], /não o cadastro dela/); assert(!e.trocas);
     p.aceita = true; await p.setupRegister();
     assert(e.trocas === 1 && !("chave_perdida" in p.pedidos.at(-1)) && p.$("#setup-orphan-key").style.display === "none");
   }
+  { // o Agent não deixa certeza de que falta a conta: esperar, nunca convidar a criar outra
+    const cai = () => { throw new TypeError("Failed to fetch"); };
+    const falhas = {
+      "rede": cai,
+      "Forbidden": () => [403, "Forbidden"],
+      "erro com JSON": () => [500, { has_account: false, setup_required: true }],
+      "texto": () => [200, "<html>"],
+      "null": () => [200, null],
+      "vazio": () => [200, {}],
+      "sem setup_required": () => [200, { ok: true, has_account: false, logged_in: false }],
+      "serviço indisponível": () => [200, { ok: true, logged_in: false, setup_required: false, conta_indisponivel: true, error: "serviço de conta indisponível" }],
+      "indisponível, no formato antigo": () => [200, { ok: true, logged_in: false, has_account: false, setup_required: true, error: "serviço de conta indisponível", conta_indisponivel: true }],
+    };
+    for (const [nome, falha] of Object.entries(falhas)) {
+      for (const inicio of ["bootAccountGate", "refreshAccountInfo"]) {
+        // Quem já estava dentro, ou quem está abrindo a janela; o Agent volta depois de 30 tentativas.
+        const e = { chave: "ok", cadastro: true, dentro: true };
+        const bom = agente(e);
+        let faltam = inicio === "bootAccountGate" ? 30 : 0;
+        const p = pagina((rota, corpo) => (rota === "me" && faltam-- > 0 ? falha() : bom(rota, corpo)));
+        if (inicio === "refreshAccountInfo") { await p.refreshAccountInfo(); assert.equal(p.tela(), "painel"); faltam = 30; }
+        const fim = p[inicio]();
+        await new Promise((r) => setTimeout(r, 5));
+        assert.equal(p.tela(), "wait", `${nome}/${inicio}: mostrou ${p.tela()}`);
+        const texto = p.$("#setup-wait-msg").textContent;
+        if (/indisponível/.test(nome)) assert.match(texto, /serviço de conta indisponível.*Tentando de novo/i, nome);
+        else assert.equal(texto, "Não foi possível consultar a conta. Tentando de novo…", nome);
+        await fim;
+        for (let i = 0; i < 200 && p.tela() === "wait"; i++) await new Promise((r) => setTimeout(r, 2));
+        assert.equal(p.tela(), "painel", `${nome}/${inicio}: não voltou sozinho`);
+        const antes = p.esperas; await new Promise((r) => setTimeout(r, 20));
+        assert.equal(p.esperas, antes, `${nome}/${inicio}: continuou perguntando depois de saber`);
+      }
+    }
+  }
+  { // pela rede, sem ter entrado: pede a senha, não uma conta nova
+    const p = pagina(() => [200, { ok: true, has_account: true, logged_in: false, setup_required: false, login_required: true, locked: true }]);
+    await p.refreshAccountInfo(); assert.equal(p.tela(), "login");
+  }
+  { // chave sem cadastro, vista pela rede, onde o Agent não fala da chave
+    const p = pagina(() => [200, { ok: true, has_account: false, logged_in: false, setup_required: false }]);
+    await p.refreshAccountInfo(); assert(p.tela() === "register" && !p.convida());
+  }
+
   { // computador novo: nenhum aviso
     const p = pagina(agente({ cadastro: false }));
-    await p.refreshAccountInfo(); await p.setupRegister();
+    await p.bootAccountGate(); assert(p.convida()); await p.setupRegister();
     assert(p.avisos.length === 0 && p.$("#setup-orphan-key").style.display === "none");
   }
   console.log("ok");
