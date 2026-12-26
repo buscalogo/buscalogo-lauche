@@ -39,6 +39,7 @@ use situation::SituationView;
 
 /// Intervalo entre consultas com a janela à vista e só com a bandeja.
 const REFRESH: Duration = Duration::from_secs(10);
+const REFRESH_WAITING: Duration = Duration::from_secs(3);
 const REFRESH_HIDDEN: Duration = Duration::from_secs(60);
 const MASCOT: f32 = 72.0;
 
@@ -270,6 +271,9 @@ impl App {
                 _ => {}
             }
         }
+        // Logo depois de ligar, o Agent leva alguns segundos para ler a conta.
+        let waiting = self.overview.as_ref().is_some_and(|o| o.account.is_none());
+        let every = if waiting { every.min(REFRESH_WAITING) } else { every };
         let left = self.asked.map_or(Duration::ZERO, |t| every.saturating_sub(t.elapsed()));
         if left.is_zero() {
             self.ask();

@@ -16,9 +16,9 @@ use ureq::http::{Response, Uri};
 use zeroize::Zeroizing;
 
 use models::{
-    Account, AccountReply, AutostartReply, Availability, Certificate, DnsReply, DomainRecord, KeyState,
-    LookupReply, Mesh, MeshReply, RegisterReply, RegistryList, SiteEntry, SiteList, Status, TrustReply,
-    Update,
+    Account, AccountReply, AutostartReply, Availability, Certificate, DatabaseReply, DnsReply, DomainRecord,
+    KeyState, LookupReply, Mesh, MeshReply, RegisterReply, RegistryList, SiteEntry, SiteList, Status,
+    TrustReply, Update,
 };
 
 /// Consultas respondidas pelo próprio computador.
@@ -51,6 +51,9 @@ pub enum ApiError {
     Unexpected,
     /// É preciso entrar na conta.
     LoginRequired,
+    /// O Agent ainda não leu a conta deste computador: não é o mesmo que não
+    /// haver conta.
+    AccountUnread,
     /// O domínio mudou depois de ter sido carregado.
     Changed,
     /// Não dá para entrar na conta com a chave deste computador.
@@ -69,6 +72,9 @@ impl fmt::Display for ApiError {
                 "A resposta não foi a esperada. Veja se o BuscaLogo Agent deste computador está atualizado."
             }
             Self::LoginRequired => "Entre em Minha conta e tente de novo.",
+            Self::AccountUnread => {
+                "O Agent ainda não conseguiu ler a conta deste computador. Espere um pouco e tente de novo."
+            }
             Self::Changed => "Este domínio mudou em outro lugar. Confira e salve de novo.",
             Self::KeyLost(KeyState::Damaged) => {
                 "A chave desta conta está danificada neste computador. Recupere a conta com a cópia de segurança."
@@ -339,8 +345,22 @@ impl Client {
         self.identity().map(|i| i.account)
     }
 
-    /// O Agent entrega o cookie da sessão aberta junto com os dados da conta.
+    /// O Agent diz que não há conta também quando não conseguiu procurar, como
+    /// logo depois de ligar, com o banco de dados ainda abrindo.
     fn identity(&self) -> Result<Identity> {
+        let found = self.ask_identity()?;
+        if found.account.found() || !found.account.in_database() {
+            return Ok(found);
+        }
+        if !self.get::<DatabaseReply>("/api/couchdb/info", QUICK)?.info.readable() {
+            return Err(ApiError::AccountUnread);
+        }
+        // O banco pode ter aberto entre as duas consultas.
+        self.ask_identity()
+    }
+
+    /// O Agent entrega o cookie da sessão aberta junto com os dados da conta.
+    fn ask_identity(&self) -> Result<Identity> {
         let request = self.agent.get(format!("{}/api/account/me", self.base));
         let response = request.config().timeout_global(Some(QUICK)).build().call()?;
         let session = response
@@ -351,7 +371,11 @@ impl Client {
             .filter_map(|v| v.split(';').next()?.trim().strip_prefix(SESSION_COOKIE)?.strip_prefix('='))
             .find(|v| !v.is_empty())
             .map(|v| Session(v.to_owned()));
-        Ok(Identity { account: Self::read(response)?, session })
+        let account = Self::read::<Account>(response)?.settled();
+        if account.failed() {
+            return Err(ApiError::AccountUnread);
+        }
+        Ok(Identity { account, session })
     }
 
     /// Todos os domínios da rede que este computador conhece.

@@ -35,6 +35,12 @@ pub struct Estado {
     /// O que o Agent diz da chave de uma conta fechada. `None` imita a versão
     /// 0.1.33: sem o campo, sem recusas e com as senhas à vista.
     pub chave: Option<&'static str>,
+    /// "couchdb" no Linux e "file" no Windows. `None`: o Agent não diz.
+    pub guarda: Option<&'static str>,
+    /// Fora do ar, o Agent não encontra a conta e responde que não há nenhuma.
+    pub banco: bool,
+    /// O Agent não reconhece esta janela como o painel deste computador.
+    pub estranho: bool,
     pub cliente_leve: bool,
     pub atualizacao: bool,
     pub versao: &'static str,
@@ -100,6 +106,9 @@ impl Servidor {
             conta: true,
             cadastro: Some(("ana".into(), "senha-da-ana".into())),
             chave: Some("ok"),
+            guarda: Some("couchdb"),
+            banco: true,
+            estranho: false,
             cliente_leve: false,
             atualizacao: false,
             versao: "0.1.30",
@@ -188,11 +197,12 @@ fn atender(conexao: TcpStream, estado: &Mutex<Estado>) -> Option<()> {
     if estado.cai_em.is_some_and(|rota| pedido.caminho == rota) {
         return None;
     }
-    let sessao = if pedido.caminho == "/api/account/me" && estado.conta && !estado.cliente_leve {
-        format!("Set-Cookie: bl_account_session={SESSAO}; Path=/; HttpOnly\r\n")
-    } else {
-        String::new()
-    };
+    let sessao =
+        if pedido.caminho == "/api/account/me" && estado.conta && !estado.cliente_leve && !estado.estranho {
+            format!("Set-Cookie: bl_account_session={SESSAO}; Path=/; HttpOnly\r\n")
+        } else {
+            String::new()
+        };
     drop(estado);
     let mut conexao = conexao;
     write!(
@@ -232,13 +242,30 @@ fn erro(codigo: u16, texto: &str) -> (u16, Value) {
 }
 
 fn conta(e: &Estado) -> Value {
+    let tem = e.cadastro.is_some() && (e.banco || e.guarda == Some("file"));
+    if !tem || e.estranho {
+        let mut me = json!({
+            "ok": true, "has_account": tem, "logged_in": false,
+            "setup_required": !tem, "login_required": tem, "locked": true,
+        });
+        if let Some(guarda) = e.guarda.filter(|_| !e.estranho) {
+            me["storage"] = json!(guarda);
+        }
+        if e.chave == Some("sem_cadastro") && e.cadastro.is_none() && !e.estranho {
+            me["chave"] = json!("sem_cadastro");
+        }
+        return me;
+    }
     let nome = e.cadastro.as_ref().map(|c| c.0.as_str()).unwrap_or_default();
     let usuario = json!({ "username": nome, "displayName": nome, "publicKey": "4d616e" });
     let mut me = json!({
-        "ok": true, "has_account": e.cadastro.is_some(), "logged_in": e.conta,
+        "ok": true, "has_account": true, "logged_in": e.conta, "login_required": !e.conta,
         "user": if e.conta { usuario } else { Value::Null },
     });
-    if let Some(chave) = e.chave.filter(|c| e.cadastro.is_some() != (*c == "sem_cadastro")) {
+    if let Some(guarda) = e.guarda {
+        me["storage"] = json!(guarda);
+    }
+    if let Some(chave) = e.chave.filter(|c| *c != "sem_cadastro") {
         me["chave"] = json!(if e.conta { "ok" } else { chave });
     }
     me
@@ -302,9 +329,13 @@ fn responder(e: &mut Estado, p: &Pedido) -> (u16, Value) {
             )
         }
         ("GET", "/api/account/me") if e.cliente_leve => {
-            (200, json!({ "ok": true, "account_disabled": true }))
+            (200, json!({ "ok": true, "account_disabled": true, "has_account": false, "logged_in": false }))
         }
         ("GET", "/api/account/me") => (200, conta(e)),
+        ("GET", "/api/couchdb/info") => {
+            let bancos = if e.banco { json!(["buscalogo_main"]) } else { Value::Null };
+            (200, json!({ "ok": true, "info": { "reachable": e.banco, "databases": bancos } }))
+        }
         ("POST", "/api/account/logout") => {
             e.conta = false;
             (200, json!({ "ok": true }))

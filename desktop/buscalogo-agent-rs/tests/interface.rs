@@ -807,3 +807,35 @@ fn aviso_de_sucesso_some_se_a_chave_se_perder() {
     t.espera("A chave da sua conta está danificada");
     assert!(!t.tem("Conta criada."));
 }
+
+/// Logo depois de ligar, o banco de dados do Agent ainda não abriu e ele
+/// responde que não há conta.
+#[test]
+fn conta_ainda_nao_lida_nunca_oferece_criar_outra() {
+    let s = Servidor::novo();
+    s.estado().banco = false;
+    let mut t = Tela::nova(&s.url);
+    t.espera("Ainda não foi lida");
+    assert!(!t.tem("Criar minha conta") && !t.tem("Nenhuma conta"));
+    t.clica("Minha conta");
+    t.espera("não conseguiu ler a sua conta");
+    assert!(!t.tem("Criar conta") && !t.tem("Entrar"));
+    t.clica("Meus domínios");
+    t.espera("ainda não conseguiu ler a conta");
+    s.estado().banco = true;
+    t.espera("Você ainda não tem domínios");
+    t.clica("Minha conta");
+    t.espera("Sair da conta");
+}
+
+#[test]
+fn quem_precisa_entrar_ve_a_entrada_e_nao_o_cadastro() {
+    let s = Servidor::novo();
+    s.estado().estranho = true;
+    let mut t = Tela::nova(&s.url);
+    t.espera("Entrar na conta");
+    assert!(!t.tem("Criar minha conta"));
+    t.clica("Minha conta");
+    t.espera("Senha");
+    assert!(t.tem("Entrar") && !t.tem("Criar conta") && !t.tem("Repita a senha"));
+}

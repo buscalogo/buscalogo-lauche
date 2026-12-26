@@ -462,3 +462,45 @@ fn https_em_outra_porta_ou_desligado_nao_e_o_mesmo_que_parado() {
     assert_eq!(estado(r#"{"tls_running":false}"#, padrao), Https::Stopped);
     assert_eq!(estado(r#"{"tls_running":false}"#, r#"{"enabled":false,"port":443}"#), Https::Disabled);
 }
+
+#[test]
+fn sem_conta_so_quando_o_agent_tem_certeza() {
+    let s = Servidor::novo();
+    let c = cliente(&s);
+    (s.estado().cadastro, s.estado().conta) = (None, false);
+    assert!(!c.account().unwrap().has_account);
+
+    // O banco não abriu, com o Agent dizendo ou não onde guarda a conta.
+    s.estado().banco = false;
+    for guarda in [Some("couchdb"), None] {
+        s.estado().guarda = guarda;
+        assert_eq!(c.account().unwrap_err(), ApiError::AccountUnread);
+        assert_eq!(c.create_account("bia", &"senha-da-bia".into()).unwrap_err(), ApiError::AccountUnread);
+    }
+    // No Windows a conta fica em arquivo, e o banco não importa.
+    s.estado().guarda = Some("file");
+    assert!(!c.account().unwrap().has_account);
+
+    for corpo in [
+        r#"{"ok":true}"#,
+        r#"{"ok":true,"has_account":null}"#,
+        r#"{"ok":true,"has_account":false,"logged_in":false,"locked":true,"error":"serviço de conta indisponível"}"#,
+    ] {
+        s.estado().falhas = vec![("/api/account/me", 200, corpo.to_owned())];
+        assert!(c.account().is_err(), "{corpo}");
+    }
+    s.estado().falhas = vec![("/api/account/me", 503, r#"{"error":"iniciando"}"#.to_owned())];
+    assert!(c.account().is_err());
+    assert!(!s.estado().pedidos.iter().any(|p| p.metodo == "POST"));
+}
+
+#[test]
+fn login_required_quer_dizer_que_ha_conta() {
+    let s = Servidor::novo();
+    s.estado().estranho = true;
+    let conta = cliente(&s).account().unwrap();
+    assert!(conta.has_account && !conta.logged_in);
+    let corpo = r#"{"ok":true,"has_account":false,"logged_in":false,"login_required":true}"#;
+    s.estado().falhas = vec![("/api/account/me", 200, corpo.to_owned())];
+    assert!(cliente(&s).account().unwrap().has_account);
+}

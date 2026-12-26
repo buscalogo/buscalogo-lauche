@@ -65,7 +65,11 @@ impl DomainsView {
 
     /// A lista mostrada é de antes de a pessoa entrar ou sair da conta?
     pub fn outdated(&self, signed_in: bool) -> bool {
-        self.portfolio.as_ref().is_some_and(|p| p.signed_in != signed_in)
+        match &self.portfolio {
+            Some(p) => p.signed_in != signed_in,
+            // A consulta falhou, por exemplo com o Agent ainda lendo a conta.
+            None => self.error.is_some() && !self.loading,
+        }
     }
 
     /// A conta mudou: o que está na tela era da outra.
