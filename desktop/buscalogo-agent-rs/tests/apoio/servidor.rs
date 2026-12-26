@@ -49,6 +49,8 @@ pub struct Estado {
     pub versao: &'static str,
     /// Esta instalação se atualiza sozinha?
     pub instalavel: bool,
+    /// O Agent acabou de abrir e ainda não procurou uma versão nova.
+    pub sem_verificar: bool,
     /// "idle", "downloading", "ready"…
     pub andamento: &'static str,
     pub baixado: u8,
@@ -117,6 +119,7 @@ impl Servidor {
             atualizacao: false,
             versao: "0.1.30",
             instalavel: true,
+            sem_verificar: false,
             andamento: "idle",
             baixado: 0,
             reinicio: Some(Duration::from_millis(500)),
@@ -234,7 +237,7 @@ fn baixar(estado: &Mutex<Estado>) {
 fn atualizacao(e: &Estado) -> Value {
     let agora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     json!({
-        "current": e.versao, "latest": if e.atualizacao { "0.1.31" } else { e.versao },
+        "current": e.versao, "latest": if e.atualizacao { "0.1.31" } else if e.andamento == "error" || e.sem_verificar { "" } else { e.versao },
         "available": e.atualizacao, "state": e.andamento, "progress": e.baixado,
         "last_check": agora.as_millis() as u64 - 3_600_000, "can_install": e.instalavel,
         "release_url": "https://github.com/exemplo/buscalogo/releases/tag/v0.1.31",

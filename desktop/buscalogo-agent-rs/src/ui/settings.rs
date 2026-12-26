@@ -328,6 +328,8 @@ pub fn update_state(u: &Update) -> (Tone, String) {
         "installing" => (Tone::Quiet, format!("Instalando a versão {}…", u.latest)),
         _ if u.available => (Tone::Attention, format!("A versão {} está disponível", u.latest)),
         "error" => (Tone::Attention, "A última verificação de atualizações falhou".into()),
+        // O Agent acabou de abrir.
+        _ if u.latest.is_empty() => (Tone::Quiet, "Ainda não procurou uma versão nova".into()),
         _ => (Tone::Good, "Você está na versão mais recente".into()),
     }
 }

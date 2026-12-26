@@ -853,6 +853,10 @@ fn quem_precisa_entrar_ve_a_entrada_e_nao_o_cadastro() {
 #[test]
 fn verificacao_que_falhou_nao_vira_versao_mais_recente() {
     let s = Servidor::novo();
+    s.estado().sem_verificar = true;
+    let mut t = Tela::nova(&s.url);
+    t.espera("Ainda não procurou uma versão nova");
+    assert!(!t.tem("Você está na versão mais recente"));
     s.estado().andamento = "error";
     let mut t = Tela::nova(&s.url);
     t.espera("A última verificação de atualizações falhou");
