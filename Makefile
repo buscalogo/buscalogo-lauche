@@ -179,7 +179,8 @@ desktop-rust:
 	cd $(RUST_DIR) && $(CARGO) build --release --locked
 
 desktop-rust-windows:
-	cd $(RUST_DIR) && $(CARGO) build --release --locked --target $(RUST_WIN)
+	@# O instalador só troca a janela por uma de versão maior: a Neutralino tem 0.1.0.0, e sem versão não entraria.
+	cd $(RUST_DIR) && BUSCALOGO_VERSION=$(VERSION) $(CARGO) build --release --locked --target $(RUST_WIN)
 
 deb: build desktop-icons $(UI_DEPS)
 	$(require-extensions)

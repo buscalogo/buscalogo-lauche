@@ -7,6 +7,11 @@
 <?ifndef Ui ?>
 <?define Ui = "neutralino" ?>
 <?endif?>
+<?if $(var.Ui) = "rust" ?>
+<?define UiDescription = "Painel BuscaLogo" ?>
+<?else?>
+<?define UiDescription = "Painel BuscaLogo (Neutralino)" ?>
+<?endif?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package
       Name="BuscaLogo Agent"
@@ -110,7 +115,7 @@
       <Shortcut
           Id="ShortcutNeutralino"
           Name="BuscaLogo Agent"
-          Description="Painel BuscaLogo (Neutralino)"
+          Description="$(var.UiDescription)"
           Target="[INSTALLFOLDER]buscalogo-agent.exe"
           WorkingDirectory="INSTALLFOLDER" />
       <Shortcut
