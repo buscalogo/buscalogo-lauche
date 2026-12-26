@@ -6,7 +6,7 @@ use fastframe_ui::{Alert, Button, GroupBox, Label, Progress, TextRole};
 use super::certificates::{Certificates, trust};
 use super::widgets::{Tone, hint, muted, open, page, state};
 use crate::api::ApiError;
-use crate::api::models::Update;
+use crate::api::models::{SelfUpdate, Update};
 use crate::service::{Outcome, Overview, Service, Setting, UpdateStep};
 
 #[derive(Default)]
@@ -91,16 +91,16 @@ impl SettingsView {
             section(ui, "Abrir sites .bl e .lo neste computador", |ui| self.dns(ui, o, service));
             ui.add_space(8.0);
             section(ui, "Certificado nos navegadores", |ui| self.trust(ui, o, certificates, service));
-            // No cliente leve, o serviço já inicia sozinho e se atualiza por
-            // outro caminho.
-            if o.status.profile != "dns" {
+            // O BuscaLogo DNS já inicia com o computador, se atualiza sozinho e não
+            // aceita ser parado por aqui.
+            if !o.light() {
                 ui.add_space(8.0);
                 section(ui, "Iniciar com o computador", |ui| self.autostart(ui, o, service));
                 ui.add_space(8.0);
                 section(ui, "Atualização", |ui| panel |= self.update(ui, o, service));
+                ui.add_space(8.0);
+                section(ui, "Parar o Agent", |ui| self.stop(ui, o, service));
             }
-            ui.add_space(8.0);
-            section(ui, "Parar o Agent", |ui| self.stop(ui, o, service));
         });
         panel
     }
@@ -173,7 +173,7 @@ impl SettingsView {
                     state(ui, tone, text);
                     hint(ui, &detail);
                 }
-                None => state(ui, Tone::Quiet, "Esta versão do Agent não informa quem já confia"),
+                None => state(ui, Tone::Quiet, "Esta versão não informa quem já confia"),
             },
             (None, true) => {
                 state(ui, Tone::Quiet, "Não foi possível conferir. A tela tenta de novo sozinha.");
@@ -338,7 +338,7 @@ fn describe(setting: Setting, outcome: Outcome) -> (Tone, &'static str) {
         }
         (Setting::Dns(true), _) => (
             Tone::Attention,
-            "O Agent aceitou o pedido, mas o computador ainda não usa os endereços do BuscaLogo. Tente de novo.",
+            "O pedido foi aceito, mas o computador ainda não usa os endereços do BuscaLogo. Tente de novo.",
         ),
         (Setting::Dns(false), Outcome::Done) => {
             (Tone::Good, "Pronto. Os sites .bl e .lo não abrem mais neste computador.")
@@ -388,6 +388,24 @@ pub fn update_state(u: &Update) -> (Tone, String) {
         // O Agent acabou de abrir.
         _ if u.latest.is_empty() => (Tone::Quiet, "Ainda não procurou uma versão nova".into()),
         _ => (Tone::Good, "Você está na versão mais recente".into()),
+    }
+}
+
+/// Como o BuscaLogo DNS cuida das próprias atualizações, em uma frase.
+pub fn self_update_state(u: Option<&SelfUpdate>) -> (Tone, &'static str) {
+    match u {
+        None => (Tone::Quiet, "O BuscaLogo DNS não informou sobre atualizações"),
+        Some(u) if !u.supported => (Tone::Quiet, "Esta instalação não se atualiza sozinha"),
+        Some(u) if matches!(u.state.as_str(), "downloading" | "installing") => {
+            (Tone::Quiet, "Está se atualizando. Leva cerca de um minuto")
+        }
+        Some(u) if !u.enabled => {
+            (Tone::Attention, "A atualização automática está desligada. Ligue no painel completo")
+        }
+        Some(u) if !u.error.is_empty() => {
+            (Tone::Attention, "A última verificação de atualizações falhou. Ele tenta de novo sozinho")
+        }
+        Some(_) => (Tone::Good, "O BuscaLogo DNS se atualiza sozinho"),
     }
 }
 

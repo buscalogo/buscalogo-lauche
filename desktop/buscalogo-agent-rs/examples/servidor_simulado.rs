@@ -1,12 +1,13 @@
 //! Agent simulado para abrir a janela sem um Agent de verdade.
 //!
 //! `cargo run --example servidor_simulado -- 19970 [cenario]`
-//! Cenários: normal, vazio, muitos, sem-conta, conta-fechada, leve,
+//! Cenários: normal, vazio, muitos, sem-conta, conta-fechada, dns,
 //! desconectado, sem-dns, lento, atualizacao, chave-ausente, chave-danificada,
 //! chave-outra, chave-sem-cadastro, chave-recusada (só ao entrar),
 //! senha-no-destino, sem-confianca, versao-antiga (sem os campos da 0.1.34),
-//! senha-negada (nenhum ajuste é aceito), sem-reinicio (instala e continua na
-//! versão velha), manual (não se atualiza sozinho), sem-https, porta-ocupada.
+//! banco-parado (a conta não pode ser lida até reparar), senha-negada (nenhum
+//! ajuste é aceito), sem-reinicio (instala e continua na versão velha), manual
+//! (não se atualiza sozinho), sem-https, porta-ocupada.
 
 #[path = "../tests/apoio/servidor.rs"]
 mod servidor;
@@ -76,9 +77,23 @@ fn main() {
                 e.validade = "2026-01-02T10:00:00Z".into();
             }
             "versao-antiga" => (e.conta, e.chave) = (false, None),
-            "leve" => e.cliente_leve = true,
+            // Como o BuscaLogo DNS 0.1.35 no Windows.
+            "dns" => {
+                e.cliente_leve = true;
+                e.sistema = "windows";
+                (e.versao, e.https) = ("0.1.35", false);
+                e.navegadores.clear();
+                e.dominios.clear();
+                e.sites = vec![json!({ "host": "buscalogo.bl", "type": "static", "enabled": true })];
+                e.certificado.clear();
+            }
             "desconectado" => e.conectado = false,
             "sem-dns" => e.dns = false,
+            // A janela espera um minuto antes de oferecer o reparo.
+            "banco-parado" => {
+                (e.sabe_que_nao_sabe, e.conta, e.banco) = (true, false, false);
+                e.reparo = Duration::from_secs(20);
+            }
             "lento" => e.demora = Duration::from_secs(5),
             "atualizacao" => {
                 (e.atualizacao, e.reinicio) = (true, Some(Duration::from_secs(8)));

@@ -280,7 +280,7 @@ impl App {
                 let back = self.down.take().is_some();
                 self.start_error = None;
                 self.tried = true;
-                self.desktop.set_stops_agent(Some(self.service.daemon.ours()));
+                self.desktop.set_stops_agent(if o.light() { None } else { Some(self.service.daemon.ours()) });
                 let changed = signed_in.is_some_and(|s| self.domains.outdated(s));
                 if self.section == Section::Domains && (back || changed) {
                     self.domains.reload(&self.service);
@@ -294,6 +294,9 @@ impl App {
                         self.section = Section::Settings;
                         self.certificates.refresh();
                     }
+                }
+                if o.light() && matches!(self.section, Section::Domains | Section::Account) {
+                    self.section = Section::Home;
                 }
                 self.domains.set_https(o.status.https());
                 self.desktop.set_status(home::summary(&o).title);
@@ -312,6 +315,8 @@ impl App {
                     "Atualizando o Agent"
                 } else if self.starting {
                     "Abrindo o Agent"
+                } else if self.overview.as_ref().is_some_and(Overview::light) {
+                    "O BuscaLogo DNS não está respondendo"
                 } else if e == ApiError::Offline {
                     "O Agent não está em execução"
                 } else {
@@ -387,14 +392,10 @@ impl App {
     pub fn draw(&mut self, ui: &mut Ui) {
         title_bar::show(ui);
         let pressed = |key| ui.ctx().input_mut(|i| i.consume_key(Modifiers::CTRL, key));
-        let shortcuts = [
-            (Key::Num1, Section::Home),
-            (Key::Num2, Section::Domains),
-            (Key::Num3, Section::Account),
-            (Key::Num4, Section::Situation),
-            (Key::Num5, Section::Settings),
-        ];
-        let shortcut = shortcuts.into_iter().find(|(key, _)| pressed(*key)).map(|(_, section)| section);
+        let light = self.overview.as_ref().is_some_and(Overview::light);
+        let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5];
+        let shortcut =
+            keys.into_iter().zip(sidebar::sections(light)).find(|(key, _)| pressed(*key)).map(|(_, s)| s.2);
         let mut next = None;
         let picture = self.mascot.get_or_insert_with(|| widgets::load_mascot(ui.ctx(), MASCOT)).clone();
         let colors = tokens(ui.ctx()).colors.clone();
@@ -406,17 +407,23 @@ impl App {
             .exact_size(sidebar::WIDTH)
             .resizable(false)
             .frame(Frame::new().fill(colors.sidebar.background).corner_radius(left))
-            .show(ui, |ui| sidebar::show(ui, self.section, &picture, online))
+            .show(ui, |ui| sidebar::show(ui, self.section, &picture, online, light))
             .inner;
         let right = CornerRadius { nw: 0, ne: 0, sw: 0, se: radius };
         let frame = Frame::new().fill(colors.background).corner_radius(right);
         let mut panel = false;
         egui::CentralPanel::default().frame(frame).show(ui, |ui| match (&self.down, &self.overview) {
             (Some(_), _) if self.settings.restarting() => settings::restarting_page(ui),
-            (Some(_), _) if self.starting => waiting(ui, "Abrindo o BuscaLogo Agent…"),
+            (Some(_), _) if self.starting => waiting(
+                ui,
+                "Abrindo o BuscaLogo Agent…",
+                "Costuma levar até meio minuto. Esta tela muda sozinha.",
+            ),
             (Some(e), _) => {
-                let can_start = *e == ApiError::Offline && self.service.daemon.kind().is_some();
-                if unavailable(ui, e, &picture, self.asking, can_start, self.start_error.as_deref()) {
+                // O BuscaLogo DNS volta sozinho: abrir o Agent no lugar dele não é o que a pessoa quer.
+                let can_start = *e == ApiError::Offline && !light && self.service.daemon.kind().is_some();
+                let problem = self.start_error.as_deref();
+                if unavailable(ui, e, &picture, self.asking, can_start, light, problem) {
                     if can_start {
                         self.start();
                     } else {
@@ -424,7 +431,7 @@ impl App {
                     }
                 }
             }
-            (None, None) => waiting(ui, "Procurando o Agent…"),
+            (None, None) => waiting(ui, "Procurando o Agent…", ""),
             (None, Some(o)) if self.section == Section::Home => {
                 let tray = self.desktop.has_tray();
                 let out = home::show(ui, o, &picture, tray, self.service.daemon.ours(), &mut self.config);
@@ -478,12 +485,15 @@ impl App {
     }
 }
 
-fn waiting(ui: &mut Ui, text: &str) {
+fn waiting(ui: &mut Ui, text: &str, detail: &str) {
     ui.vertical_centered(|ui| {
         ui.add_space(ui.available_height() * 0.4);
         ui.add(Progress::new().label(text));
         ui.add_space(8.0);
         widgets::muted(ui, text);
+        if !detail.is_empty() {
+            widgets::hint(ui, detail);
+        }
     });
 }
 
@@ -495,9 +505,19 @@ fn unavailable(
     picture: &TextureHandle,
     asking: bool,
     can_start: bool,
+    light: bool,
     problem: Option<&str>,
 ) -> bool {
-    let (title, text) = if *e == ApiError::Offline {
+    let (title, text) = if light && *e == ApiError::Offline {
+        (
+            "O BuscaLogo DNS não está em execução",
+            "Sem ele, os sites .bl e .lo não abrem. Se ele estiver se atualizando, volta em cerca de um \
+             minuto. Se não voltar, reinicie o computador."
+                .to_owned(),
+        )
+    } else if light {
+        ("O BuscaLogo DNS não respondeu como esperado", e.to_string())
+    } else if *e == ApiError::Offline {
         (
             "O Agent não está em execução",
             "Esta janela funciona junto com o BuscaLogo Agent, que trabalha em segundo plano. \

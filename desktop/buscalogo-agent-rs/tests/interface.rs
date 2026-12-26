@@ -833,13 +833,77 @@ fn site_so_esta_no_ar_com_o_https_funcionando() {
     t.espera("No ar");
 }
 
+/// O BuscaLogo DNS responde na mesma porta que o Agent.
 #[test]
-fn cliente_leve_so_tem_os_ajustes_dele() {
+fn buscalogo_dns_mostra_so_rede_e_dns() {
     let s = Servidor::novo();
     s.estado().cliente_leve = true;
-    let t = ajustes(&s);
-    assert!(t.tem("Abrir sites .bl e .lo"));
-    assert!(!t.tem("Iniciar com o computador") && !t.tem("BuscaLogo Agent 0.1.30"));
+    let mut t = Tela::nova(&s.url);
+    t.espera("Tudo funcionando");
+    for texto in [
+        "Este computador usa o BuscaLogo DNS",
+        "6 vizinhos na rede",
+        "0.1.30",
+        "O BuscaLogo DNS se atualiza sozinho",
+    ] {
+        assert!(t.tem(texto), "{texto}");
+    }
+    for texto in
+        ["Meus domínios", "Minha conta", "Sua conta", "Criar minha conta", "Entrar", "Agent continua"]
+    {
+        assert!(!t.tem(texto), "{texto}");
+    }
+    // Os atalhos seguem a barra, sem as telas que não existem aqui.
+    let atalho = |t: &mut Tela, tecla| {
+        t.0.key_press_modifiers(egui::Modifiers::CTRL, tecla);
+        t.0.step();
+        t.0.step();
+    };
+    atalho(&mut t, egui::Key::Num4);
+    assert!(t.tem("Tudo funcionando"));
+    atalho(&mut t, egui::Key::Num2);
+    t.espera("BuscaLogo DNS 0.1.30");
+    assert!(t.tem("Endereço deste computador") && !t.tem("site publicado") && !t.tem("Nenhum site ligado"));
+    atalho(&mut t, egui::Key::Num3);
+    t.espera("Abrir sites .bl e .lo");
+    assert!(!t.tem("Iniciar com o computador") && !t.tem("Parar o Agent") && !t.tem("BuscaLogo Agent"));
+
+    // Nada do que ele recusa foi pedido.
+    let pedidos: Vec<String> = s.estado().pedidos.iter().map(|p| p.caminho.clone()).collect();
+    let recusadas = ["/api/update/", "/api/sites", "/api/couchdb/", "/api/account/export"];
+    assert!(!pedidos.iter().any(|p| recusadas.iter().any(|r| p.starts_with(r))), "{pedidos:?}");
+    assert!(s.mudancas().is_empty());
+}
+
+#[test]
+fn buscalogo_dns_ainda_deixa_ligar_o_dns() {
+    let s = Servidor::novo();
+    s.estado().cliente_leve = true;
+    s.estado().dns = false;
+    s.estado().autoatualiza = Some(false);
+    let mut t = Tela::nova(&s.url);
+    t.espera("Falta um ajuste");
+    assert!(t.tem("A atualização automática está desligada"));
+    t.clica("Ir para Ajustes");
+    t.clica("Ativar");
+    t.espera("Pronto. Se um site .bl");
+    assert_eq!(caminhos(&s), ["/api/dns/enable-system"]);
+}
+
+/// A pessoa trocou o Agent pelo BuscaLogo DNS com a janela aberta, e ele parou.
+#[test]
+fn agent_vira_buscalogo_dns_e_sai_do_ar() {
+    let s = Servidor::novo();
+    let mut t = Tela::nova(&s.url);
+    t.espera("Tudo funcionando");
+    t.clica("Minha conta");
+    t.espera("ana");
+    s.estado().cliente_leve = true;
+    t.espera("Este computador usa o BuscaLogo DNS");
+    s.estado().fora_ate = Some(Instant::now() + Duration::from_secs(1));
+    t.espera("O BuscaLogo DNS não");
+    assert!(!t.tem("Abrir o Agent"));
+    t.espera("Tudo funcionando");
 }
 
 /// Visto em um Agent 0.1.34 de verdade, no Windows.

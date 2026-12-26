@@ -123,8 +123,6 @@ pub struct Site {
 pub struct Portfolio {
     /// Há conta aberta para assinar mudanças?
     pub signed_in: bool,
-    /// O programa instalado é o cliente leve, que não publica nada.
-    pub light_client: bool,
     /// Endereço deste computador na rede, ou vazio.
     pub address: String,
     pub domains: Vec<Domain>,
@@ -171,7 +169,6 @@ impl Portfolio {
         own_ports.extend(c.api.listen.rsplit(':').next().and_then(|p| p.parse::<u16>().ok()));
         Self {
             signed_in: s.account.logged_in,
-            light_client: s.account.account_disabled,
             address: s.address,
             sites: sites.collect(),
             domains,

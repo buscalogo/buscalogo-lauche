@@ -308,7 +308,7 @@ impl DomainsView {
         let id = self.current.clone().unwrap_or_default();
         page(ui, &format!("dominios-{id}"), |ui| match &portfolio {
             None => self.first_load(ui, &mut out),
-            Some(p) if p.light_client || !p.signed_in => locked(ui, p, key, &mut out),
+            Some(p) if !p.signed_in => locked(ui, key, &mut out),
             Some(p) => match self.current.as_ref().and_then(|c| p.domain(c)) {
                 Some(d) => self.domain(ui, p, d, &mut out),
                 None => self.list(ui, p, &mut out),
@@ -645,37 +645,30 @@ fn tone(health: Health) -> Tone {
     }
 }
 
-/// Sem conta aberta, ou no cliente leve.
-fn locked(ui: &mut Ui, p: &Portfolio, key: KeyState, out: &mut Out) {
+/// Sem conta aberta.
+fn locked(ui: &mut Ui, key: KeyState, out: &mut Out) {
     title(ui, "Meus domínios");
     ui.add_space(6.0);
-    if p.light_client {
-        ui.add(Label::new("Este computador usa o BuscaLogo DNS").font(TextRole::Title3));
-        muted(ui, "Nele, os domínios são registrados e administrados pelo painel completo.");
-        ui.add_space(6.0);
-        out.panel |= ui.add(Button::primary("Abrir o painel completo")).clicked();
+    let (heading, text) = if key == KeyState::Unregistered {
+        (
+            "Falta a conta desta chave",
+            "Há uma chave neste computador, mas não a conta dela. Recupere a conta com a cópia de segurança para administrar seus domínios.",
+        )
+    } else if key.lost() {
+        (
+            "Falta a chave da sua conta",
+            "Os domínios continuam registrados, mas só a chave permite administrá-los. Recupere a conta com a cópia de segurança.",
+        )
     } else {
-        let (heading, text) = if key == KeyState::Unregistered {
-            (
-                "Falta a conta desta chave",
-                "Há uma chave neste computador, mas não a conta dela. Recupere a conta com a cópia de segurança para administrar seus domínios.",
-            )
-        } else if key.lost() {
-            (
-                "Falta a chave da sua conta",
-                "Os domínios continuam registrados, mas só a chave permite administrá-los. Recupere a conta com a cópia de segurança.",
-            )
-        } else {
-            (
-                "Entre na sua conta",
-                "Os domínios pertencem à sua conta. Entre nela, ou crie uma, para registrar e administrar.",
-            )
-        };
-        ui.add(Label::new(heading).font(TextRole::Title3));
-        muted(ui, text);
-        ui.add_space(6.0);
-        out.account |= ui.add(Button::primary("Ir para Minha conta")).clicked();
-    }
+        (
+            "Entre na sua conta",
+            "Os domínios pertencem à sua conta. Entre nela, ou crie uma, para registrar e administrar.",
+        )
+    };
+    ui.add(Label::new(heading).font(TextRole::Title3));
+    muted(ui, text);
+    ui.add_space(6.0);
+    out.account |= ui.add(Button::primary("Ir para Minha conta")).clicked();
 }
 
 /// Portas comuns que podem ser publicadas.

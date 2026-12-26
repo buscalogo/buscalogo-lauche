@@ -44,7 +44,10 @@ pub struct Estado {
     pub sabe_que_nao_sabe: bool,
     /// O Agent não reconhece esta janela como o painel deste computador.
     pub estranho: bool,
+    /// Quem responde é o BuscaLogo DNS: só rede e DNS, com as outras rotas fechadas.
     pub cliente_leve: bool,
+    /// O BuscaLogo DNS se atualiza sozinho? `None`: ele não informa.
+    pub autoatualiza: Option<bool>,
     pub atualizacao: bool,
     pub versao: &'static str,
     /// Esta instalação se atualiza sozinha?
@@ -73,6 +76,8 @@ pub struct Estado {
     pub falhas: Vec<(&'static str, u16, String)>,
     /// Demora antes de cada resposta.
     pub demora: Duration,
+    /// Quanto o reparo do banco leva.
+    pub reparo: Duration,
     pub dominios: Vec<Value>,
     pub sites: Vec<Value>,
     pub certificado: Vec<String>,
@@ -116,6 +121,7 @@ impl Servidor {
             sabe_que_nao_sabe: false,
             estranho: false,
             cliente_leve: false,
+            autoatualiza: Some(true),
             atualizacao: false,
             versao: "0.1.30",
             instalavel: true,
@@ -133,6 +139,7 @@ impl Servidor {
             aviso_navegadores: "",
             falhas: Vec::new(),
             demora: Duration::ZERO,
+            reparo: Duration::ZERO,
             dominios: vec![alheio],
             sites: Vec::new(),
             certificado: Vec::new(),
@@ -185,6 +192,10 @@ fn atender(conexao: TcpStream, estado: &Mutex<Estado>) -> Option<()> {
 
     let demora = estado.lock().unwrap_or_else(PoisonError::into_inner).demora;
     std::thread::sleep(demora);
+    if pedido.caminho == "/api/couchdb/repair" {
+        let reparo = estado.lock().unwrap_or_else(PoisonError::into_inner).reparo;
+        std::thread::sleep(reparo);
+    }
     if pedido.caminho == "/api/update/download" {
         baixar(estado);
     }
@@ -242,6 +253,24 @@ fn atualizacao(e: &Estado) -> Value {
         "last_check": agora.as_millis() as u64 - 3_600_000, "can_install": e.instalavel,
         "release_url": "https://github.com/exemplo/buscalogo/releases/tag/v0.1.31",
     })
+}
+
+/// O que o BuscaLogo DNS recusa, como em `internal/api/profile.go`.
+fn fechada_no_leve(p: &Pedido) -> bool {
+    const FECHADAS: [&str; 8] = [
+        "/api/account/",
+        "/api/scraper/",
+        "/api/couchdb/",
+        "/api/p2p/",
+        "/api/sites",
+        "/api/web/",
+        "/api/extension/",
+        "/api/registry/register",
+    ];
+    const MUDAM: [&str; 4] =
+        ["/api/ca/install-trust", "/api/dns/", "/api/service/yggdrasil/", "/api/service/coredns/"];
+    let comeca = |lista: &[&str]| lista.iter().any(|rota| p.caminho.starts_with(rota));
+    p.caminho != "/api/account/me" && (comeca(&FECHADAS) || p.metodo != "GET" && !comeca(&MUDAM))
 }
 
 fn erro(codigo: u16, texto: &str) -> (u16, Value) {
@@ -311,6 +340,17 @@ fn responder(e: &mut Estado, p: &Pedido) -> (u16, Value) {
     let assinado = p.cookie == format!("bl_account_session={SESSAO}") && e.conta;
     let caminho = p.caminho.as_str();
     match (p.metodo.as_str(), caminho) {
+        _ if e.cliente_leve && fechada_no_leve(p) => {
+            erro(404, "indisponível no BuscaLogo DNS — instale o Agent completo para usar este recurso")
+        }
+        ("GET", "/api/update/status") if e.cliente_leve => erro(503, "atualização indisponível"),
+        ("GET", "/api/dns-update/status") if e.cliente_leve => match e.autoatualiza {
+            Some(ligada) => (
+                200,
+                json!({ "supported": true, "enabled": ligada, "version": e.versao, "latest": e.versao, "state": "idle" }),
+            ),
+            None => erro(503, "atualização automática indisponível"),
+        },
         ("GET", "/api/status") => (
             200,
             json!({
@@ -343,9 +383,13 @@ fn responder(e: &mut Estado, p: &Pedido) -> (u16, Value) {
                 json!({ "ok": true, "info": { "reachable": true, "self": { "address": ENDERECO }, "peers": vizinhos } }),
             )
         }
-        ("GET", "/api/account/me") if e.cliente_leve => {
-            (200, json!({ "ok": true, "account_disabled": true, "has_account": false, "logged_in": false }))
-        }
+        ("GET", "/api/account/me") if e.cliente_leve => (
+            200,
+            json!({
+                "ok": true, "account_disabled": true, "has_account": false, "locked": false, "logged_in": false,
+                "login_required": false, "profile": "dns", "setup_required": false,
+            }),
+        ),
         ("GET", "/api/account/me") => (200, conta(e)),
         // Com a API aberta para a rede, só com a sessão.
         ("GET", "/api/account/export") if !assinado => erro(401, "faça login para exportar"),

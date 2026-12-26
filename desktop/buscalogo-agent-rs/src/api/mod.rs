@@ -17,8 +17,8 @@ use zeroize::Zeroizing;
 
 use models::{
     Account, AccountAnswer, AccountReply, AutostartReply, Availability, Certificate, DatabaseReply, DnsReply,
-    DomainRecord, KeyState, LookupReply, Mesh, MeshReply, RegisterReply, RegistryList, SiteEntry, SiteList,
-    Status, TrustReply, Update,
+    DomainRecord, KeyState, LookupReply, Mesh, MeshReply, RegisterReply, RegistryList, SelfUpdate, SiteEntry,
+    SiteList, Status, TrustReply, Update,
 };
 
 /// Consultas respondidas pelo próprio computador.
@@ -350,6 +350,11 @@ impl Client {
 
     pub fn update(&self) -> Result<Update> {
         self.get("/api/update/status", QUICK)
+    }
+
+    /// Como o BuscaLogo DNS cuida das próprias atualizações.
+    pub fn self_update(&self) -> Result<SelfUpdate> {
+        self.get("/api/dns-update/status", QUICK)
     }
 
     pub fn account(&self) -> Result<Account> {

@@ -6,7 +6,7 @@ use egui::Ui;
 use fastframe_ui::{Button, GroupBox, Label, TextRole};
 
 use super::certificates::{Certificates, trust};
-use super::settings::update_state;
+use super::settings::{self_update_state, update_state};
 use super::widgets::{Tone, hint, muted, page, rule, state};
 use crate::api::models::{Certificate, Mesh, SiteEntry};
 use crate::service::{Overview, Service};
@@ -65,7 +65,7 @@ impl SituationView {
             return;
         }
         let Some(mesh) = o.mesh.as_ref().filter(|m| m.reachable) else {
-            state(ui, Tone::Quiet, "O Agent ainda não informou a conexão");
+            state(ui, Tone::Quiet, "A conexão ainda não foi informada");
             return;
         };
         if !mesh.own.address.is_empty() {
@@ -79,7 +79,9 @@ impl SituationView {
                     self.copied = true;
                 }
             });
-            hint(ui, "É ele que se escreve em outro computador para abrir um site publicado aqui.");
+            if !o.light() {
+                hint(ui, "É ele que se escreve em outro computador para abrir um site publicado aqui.");
+            }
         }
         let neighbors = neighbors(mesh);
         if neighbors.is_empty() {
@@ -118,7 +120,9 @@ fn certificates_section(ui: &mut Ui, o: &Overview, all: &Certificates, now: i64,
     };
     let sites: Vec<&SiteEntry> =
         o.status.config.sites.iter().filter(|s| s.enabled && !factory(s, c)).collect();
-    if sites.is_empty() {
+    if o.light() {
+        // O BuscaLogo DNS não publica sites: só importa em quem o computador confia.
+    } else if sites.is_empty() {
         state(ui, Tone::Quiet, "Nenhum site ligado neste computador");
     } else {
         let (tone, text) = validity(c, now);
@@ -143,7 +147,9 @@ fn certificates_section(ui: &mut Ui, o: &Overview, all: &Certificates, now: i64,
     }
     // Versões que não informam ficam sem esta parte.
     if let Some((tone, text, detail)) = trust(c, o.status.on_windows()) {
-        rule(ui);
+        if !o.light() {
+            rule(ui);
+        }
         state(ui, tone, text);
         hint(ui, &detail);
         if tone != Tone::Good {
@@ -167,6 +173,12 @@ fn more(ui: &mut Ui, total: usize) {
 }
 
 fn version(ui: &mut Ui, o: &Overview, now: i64) -> bool {
+    if o.light() {
+        ui.add(Label::new(format!("BuscaLogo DNS {}", o.status.version)));
+        let (tone, text) = self_update_state(o.self_update.as_ref());
+        state(ui, tone, text);
+        return false;
+    }
     ui.add(Label::new(format!("BuscaLogo Agent {}", o.status.version)));
     let Some(u) = &o.update else {
         state(ui, Tone::Quiet, "Não foi possível verificar atualizações");

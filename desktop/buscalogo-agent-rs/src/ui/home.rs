@@ -73,7 +73,7 @@ pub fn summary(o: &Overview) -> Summary {
         Network::Unknown => new(
             Tone::Attention,
             "Não foi possível conferir a rede",
-            "O Agent está em execução, mas não informou a conexão. Esta tela tenta de novo sozinha.",
+            "O programa está em execução, mas não informou a conexão. Esta tela tenta de novo sozinha.",
         ),
         Network::Connected(_) => new(
             Tone::Good,
@@ -83,7 +83,7 @@ pub fn summary(o: &Overview) -> Summary {
     }
 }
 
-fn facts(o: &Overview, config: &Config) -> [Fact; 4] {
+fn facts(o: &Overview, config: &Config) -> Vec<Fact> {
     let address = o.mesh.as_ref().map(|m| m.own.address.as_str()).unwrap_or_default();
     let (tone, value, detail) = match network(o) {
         Network::Stopped => (Tone::Bad, "Desconectado", String::new()),
@@ -107,6 +107,13 @@ fn facts(o: &Overview, config: &Config) -> [Fact; 4] {
         };
     let dns = Fact { icon: Icon::Search, label: "DNS", tone, value: value.into(), detail: detail.into() };
 
+    if o.light() {
+        let (tone, detail) = super::settings::self_update_state(o.self_update.as_ref());
+        let value = o.status.version.clone();
+        let detail = detail.to_owned();
+        return vec![mesh, dns, Fact { icon: Icon::Download, label: "Versão", tone, value, detail }];
+    }
+
     let (tone, value, detail) = match &o.account {
         None if o.account_stuck => (
             Tone::Attention,
@@ -118,9 +125,6 @@ fn facts(o: &Overview, config: &Config) -> [Fact; 4] {
             "Tentando de novo…".to_owned(),
             "Não foi possível consultar a conta. Isso não quer dizer que ela foi apagada",
         ),
-        Some(a) if a.account_disabled => {
-            (Tone::Quiet, "Não é necessária".to_owned(), "O BuscaLogo DNS funciona sem conta")
-        }
         Some(a) if a.logged_in && config.backup_kept != a.user.public_key => {
             (Tone::Good, a.user.username.clone(), "Já guardou a cópia de segurança? Veja em Minha conta")
         }
@@ -153,7 +157,7 @@ fn facts(o: &Overview, config: &Config) -> [Fact; 4] {
         value: o.status.version.clone(),
         detail,
     };
-    [mesh, dns, account, version]
+    vec![mesh, dns, account, version]
 }
 
 #[derive(Default)]
@@ -207,7 +211,17 @@ pub fn show(
                 row(ui, fact);
             }
         });
-        if let Some(a) = o.account.as_ref().filter(|a| !a.logged_in && !a.account_disabled) {
+        if o.light() {
+            ui.add_space(4.0);
+            ui.add(
+                Alert::new(
+                    "Ele abre os sites .bl e .lo, e não precisa de conta. Os domínios ficam no painel completo. \
+                     Para publicar sites deste computador, é preciso o BuscaLogo Agent no lugar dele.",
+                )
+                .title("Este computador usa o BuscaLogo DNS"),
+            );
+        }
+        if let Some(a) = o.account.as_ref().filter(|a| !a.logged_in && !o.light()) {
             ui.add_space(4.0);
             let label = match a {
                 a if a.key.unusable() => "Recuperar a conta",
@@ -236,6 +250,7 @@ pub fn show(
         hint(
             ui,
             match (tray, ours) {
+                _ if o.light() => "O BuscaLogo DNS continua funcionando com a janela fechada.",
                 (true, true) => {
                     "O Agent continua funcionando com a janela fechada. “Sair”, no ícone perto do relógio, fecha a janela e para o Agent."
                 }

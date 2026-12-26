@@ -22,8 +22,12 @@ Se ninguém atende na API, a janela abre o Agent, como a Neutralino faz:
   registra com os mesmos argumentos e sai sem parar o Agent quando ele pede. O
   Windows só reabre programas abertos há mais de um minuto. Se a pessoa escolher não
   fechar, a janela abre o programa novo quando nota a troca, como no Linux.
+- Se quem atende é o BuscaLogo DNS (`profile: "dns"` em `/api/status`), a janela
+  mostra só Início, Situação e Ajustes, sem conta, domínios, atualização do Agent nem
+  "Parar o Agent", que ele recusa. Se ele sair do ar, ela não abre o Agent no lugar.
 - O `.exe` precisa da versão que o `build.rs` grava nele, maior a cada lançamento: o
   MSI não troca um programa por outro de versão menor ou sem versão, e apaga o antigo.
+  `scripts/confere-versao-exe.py` e `packaging/windows/build.ps1` conferem isso.
   A janela Neutralino tem a versão 0.1.0.0.
 
 ```sh

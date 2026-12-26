@@ -163,15 +163,6 @@ impl AccountView {
                         "Isso não quer dizer que a conta foi apagada: logo depois de ligar o computador, o Agent leva alguns segundos para encontrá-la.",
                     );
                 }
-                Some(a) if a.account_disabled => {
-                    ui.add(Label::new("Este computador não precisa de conta").font(TextRole::Title3));
-                    muted(
-                        ui,
-                        "O BuscaLogo DNS funciona sem ela. Os seus domínios e o código de recuperação ficam no painel completo.",
-                    );
-                    ui.add_space(6.0);
-                    out.open_panel = ui.add(Button::primary("Abrir o painel completo")).clicked();
-                }
                 Some(a) if a.logged_in => self.signed_in(ui, a, service, config, &mut out),
                 Some(a) if self.restoring => self.restore(ui, Some(a), service),
                 // Se a situação mudar com a tela aberta, o aviso lido não vale mais.

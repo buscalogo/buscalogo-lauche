@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use crate::api::models::{Account, Availability, Certificate, KeyState, Mesh, Status, Update};
+use crate::api::models::{Account, Availability, Certificate, KeyState, Mesh, SelfUpdate, Status, Update};
 use crate::api::{ApiError, Client, Repair};
 use crate::autostart::Folders;
 use crate::daemon::{Daemon, Started};
@@ -34,7 +34,17 @@ pub struct Overview {
     /// O Agent não consegue consultar a conta há mais tempo que o de uma partida
     /// normal.
     pub account_stuck: bool,
+    /// Só no Agent completo.
     pub update: Option<Update>,
+    /// Só no BuscaLogo DNS, quando ele informa.
+    pub self_update: Option<SelfUpdate>,
+}
+
+impl Overview {
+    /// Quem responde é o BuscaLogo DNS, e não o Agent.
+    pub fn light(&self) -> bool {
+        self.status.light() || self.account.as_ref().is_some_and(|a| a.account_disabled)
+    }
 }
 
 #[derive(Debug)]
@@ -374,13 +384,15 @@ fn overview(c: &Client) -> Result<Overview, ApiError> {
     // O estado geral é indispensável; o resto pode faltar sem esconder a tela.
     let status = c.status()?;
     let account = c.account();
+    let light = status.light();
     Ok(Overview {
         status,
         mesh: c.mesh().ok(),
         // Quem conta o tempo é a interface.
         account_stuck: account == Err(ApiError::AccountUnread),
         account: account.ok(),
-        update: c.update().ok(),
+        update: if light { None } else { c.update().ok() },
+        self_update: if light { c.self_update().ok() } else { None },
     })
 }
 
@@ -440,12 +452,8 @@ fn install_update(
 fn portfolio(c: &Client) -> Result<Portfolio, ApiError> {
     let status = c.status()?;
     let account = c.account()?;
-    if account.account_disabled || !account.logged_in {
-        return Ok(Portfolio {
-            light_client: account.account_disabled,
-            signed_in: account.logged_in,
-            ..Portfolio::default()
-        });
+    if !account.logged_in {
+        return Ok(Portfolio::default());
     }
     Ok(Portfolio::new(Sources {
         records: c.domains()?,

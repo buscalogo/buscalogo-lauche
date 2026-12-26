@@ -16,21 +16,34 @@ pub enum Clicked {
     Panel,
 }
 
-/// `online`: sem o Agent, o painel completo também não abre.
-pub fn show(ui: &mut Ui, current: Section, mascot: &TextureHandle, online: bool) -> Option<Clicked> {
-    let area = ui.max_rect().shrink2(vec2(12.0, 14.0));
-    brand(ui, area, mascot);
-    let row = |y: f32| Rect::from_min_size(pos2(area.left(), y), vec2(area.width(), ROW));
-    let top = area.top() + BRAND;
-    let sections = [
+/// As telas, na ordem da barra e dos atalhos. O BuscaLogo DNS não tem conta nem
+/// publica sites.
+pub fn sections(light: bool) -> impl Iterator<Item = (&'static str, Icon, Section)> {
+    [
         ("Início", Icon::House, Section::Home),
         ("Meus domínios", Icon::Globe, Section::Domains),
         ("Minha conta", Icon::User, Section::Account),
         ("Situação", Icon::Info, Section::Situation),
         ("Ajustes", Icon::Settings, Section::Settings),
-    ];
+    ]
+    .into_iter()
+    .filter(move |(.., section)| !light || !matches!(section, Section::Domains | Section::Account))
+}
+
+/// `online`: sem o Agent, o painel completo também não abre.
+pub fn show(
+    ui: &mut Ui,
+    current: Section,
+    mascot: &TextureHandle,
+    online: bool,
+    light: bool,
+) -> Option<Clicked> {
+    let area = ui.max_rect().shrink2(vec2(12.0, 14.0));
+    brand(ui, area, mascot);
+    let row = |y: f32| Rect::from_min_size(pos2(area.left(), y), vec2(area.width(), ROW));
+    let top = area.top() + BRAND;
     let mut clicked = None;
-    for (i, (label, icon, section)) in sections.into_iter().enumerate() {
+    for (i, (label, icon, section)) in sections(light).enumerate() {
         if item(ui, row(top + i as f32 * (ROW + 4.0)), label, icon, section == current, true) {
             clicked = Some(Clicked::Section(section));
         }
@@ -80,7 +93,7 @@ fn item(ui: &mut Ui, rect: Rect, label: &str, icon: Icon, selected: bool, enable
     let at = rect.left_center() + vec2(42.0, 0.0);
     text_line(ui, at, Align2::LEFT_CENTER, rect.width() - 48.0, label, role, color);
     if !enabled {
-        response.on_hover_text("Disponível quando o Agent estiver em execução");
+        response.on_hover_text("Disponível quando o BuscaLogo estiver em execução");
         return false;
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()

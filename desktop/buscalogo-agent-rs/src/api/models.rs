@@ -69,6 +69,11 @@ pub enum Https {
 }
 
 impl Status {
+    /// É o BuscaLogo DNS: abre os sites da rede, sem conta e sem publicar.
+    pub fn light(&self) -> bool {
+        self.profile == "dns"
+    }
+
     /// No Windows o Agent é um serviço: não pede senha, e não vê os navegadores.
     pub fn on_windows(&self) -> bool {
         self.system.platform == "windows"
@@ -369,6 +374,17 @@ impl Update {
     pub fn working(&self) -> bool {
         matches!(self.state.as_str(), "checking" | "downloading" | "installing")
     }
+}
+
+/// O BuscaLogo DNS se atualiza por conta própria, sem a janela.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SelfUpdate {
+    pub supported: bool,
+    pub enabled: bool,
+    /// idle, checking, downloading ou installing.
+    pub state: String,
+    pub error: String,
 }
 
 /// O registro de um domínio, como a rede o conhece.
