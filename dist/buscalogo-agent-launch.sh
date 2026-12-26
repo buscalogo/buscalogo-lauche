@@ -49,7 +49,10 @@ avisa() {
 	if tem notify-send; then
 		notify-send --urgency=critical --icon="$DIR/buscalogo-agent.png" "$titulo" "$1" && return
 	fi
-	if tem xmessage; then xmessage -center "$1" && return; fi
+	if tem xmessage; then
+		# Ele só acerta os acentos assim.
+		LC_ALL=C xmessage -center "$(echo "$1" | iconv -f UTF-8 -t LATIN1)" && return
+	fi
 	if [ -n "$oferece" ]; then painel; fi
 }
 
