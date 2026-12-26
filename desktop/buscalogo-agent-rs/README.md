@@ -46,7 +46,8 @@ Os cenários estão no começo de `examples/servidor_simulado.rs`.
 ## Onde fica cada coisa
 
 - `src/api/`: cliente HTTP e frases de erro. Nada bruto do servidor vai à tela.
-- `src/domains.rs`: regras dos domínios (o que abre, situação, o que salvar).
+- `src/domains.rs`: o que cada domínio abre e em que situação está. A janela só
+  mostra: registrar e ajustar é no site registro.bl.
 - `src/daemon.rs`: abrir e encerrar o Agent.
 - `src/service.rs`: threads que fazem as consultas, fora da interface.
 - `src/relaunch.rs`: a troca pela versão nova. `src/autostart.rs`: se o Agent abre
@@ -70,9 +71,10 @@ pasta temporária.
 Tudo passa pela API local do Agent, com uma exceção. Em "Meus domínios", para
 dizer se um site está no ar, a própria janela abre uma conexão TCP com o programa
 que o atende (no endereço que a pessoa escolheu, neste computador ou em outro da
-casa) e a fecha sem enviar nada. O painel HTML não faz essa conferência. O Agent
-tem uma parecida, `/api/site/proxy/testar`, mas só a aceita do site registro.bl.
-Sem ela, um programa fechado apareceria "No ar".
+casa) e a fecha sem enviar nada, a cada 10 segundos enquanto a tela está
+aberta. O painel HTML não faz essa conferência. O Agent tem uma parecida,
+`/api/site/proxy/testar`, mas só a aceita do site registro.bl. Sem ela, um
+programa fechado apareceria "No ar".
 
 "No ar" exige também que o Agent informe o HTTPS funcionando na porta dos sites.
 Não é um teste a partir de outro computador da rede.

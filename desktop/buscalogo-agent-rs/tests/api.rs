@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use buscalogo_agent_ui::api::models::KeyState;
 use buscalogo_agent_ui::api::{ApiError, Client};
-use buscalogo_agent_ui::domains::Choice;
 use buscalogo_agent_ui::secret::{Backup, Saved};
 use buscalogo_agent_ui::service::{Event, Service};
 use serde_json::json;
@@ -93,57 +92,6 @@ fn uma_parte_que_falha_nao_esconde_o_inicio() {
 }
 
 #[test]
-fn sem_conta_aberta_nada_e_enviado() {
-    let s = Servidor::novo();
-    s.estado().conta = false;
-    assert_eq!(cliente(&s).save_dns(&Default::default()).unwrap_err(), ApiError::LoginRequired);
-    assert!(s.mudancas().is_empty());
-}
-
-#[test]
-fn salva_programa_e_dns_na_ordem() {
-    let s = Servidor::novo();
-    s.estado().dominios.push(dominio("loja.bl", &["v=outro"]));
-    let (servico, rx) = servico(&s.url);
-    servico.portfolio();
-    let Event::Portfolio(Ok(p)) = espera(&rx) else { panic!() };
-    let d = p.domain("loja.bl").unwrap();
-    let escolha = Choice::Program(p.parse_target("3000").unwrap());
-    let passos = p.plan(d, "app.loja.bl", &escolha).unwrap();
-    servico.save(passos.clone(), "Pronto.".into());
-    assert!(matches!(espera(&rx), Event::Saved(Ok(t)) if t == "Pronto."));
-    let enviado = s.mudancas();
-    assert_eq!(enviado[0].caminho, "/api/sites");
-    assert_eq!(
-        enviado[0].corpo,
-        json!({ "host": "app.loja.bl", "type": "proxy", "upstream": "http://127.0.0.1:3000", "enabled": true })
-    );
-    assert_eq!(enviado[1].caminho, "/api/registry/loja.bl/update");
-    assert_eq!(enviado[1].corpo["txt"], json!(["v=outro", format!("bl1 app AAAA {ENDERECO}")]));
-    assert_eq!(enviado[1].corpo["aaaa"], json!([ENDERECO]));
-
-    // A mesma mudança de novo parte de uma versão antiga: nada é enviado.
-    servico.save(passos, String::new());
-    let Event::Saved(Err(e)) = espera(&rx) else { panic!() };
-    assert_eq!(e, "Este domínio mudou em outro lugar. Confira e salve de novo.");
-    assert_eq!(s.mudancas().len(), 2);
-}
-
-#[test]
-fn falha_no_meio_avisa_que_parte_foi_salva() {
-    let s = Servidor::novo();
-    s.estado().dominios.push(dominio("loja.bl", &[]));
-    s.estado().falhas = vec![("/api/registry/loja.bl/update", 500, "{}".into())];
-    let (servico, rx) = servico(&s.url);
-    servico.portfolio();
-    let Event::Portfolio(Ok(p)) = espera(&rx) else { panic!() };
-    let escolha = Choice::Program(p.parse_target("3000").unwrap());
-    servico.save(p.plan(&p.domains[0], "app.loja.bl", &escolha).unwrap(), String::new());
-    let Event::Saved(Err(e)) = espera(&rx) else { panic!() };
-    assert!(e.starts_with("Só parte da mudança foi salva."), "{e}");
-}
-
-#[test]
 fn confere_se_o_programa_responde() {
     let programa = TcpListener::bind("127.0.0.1:0").unwrap();
     let vivo = format!("http://{}", programa.local_addr().unwrap());
@@ -152,9 +100,6 @@ fn confere_se_o_programa_responde() {
     servico.probe(vec![vivo.clone(), morto.clone()]);
     let Event::Probed(r) = espera(&rx) else { panic!() };
     assert_eq!((r[&vivo], r[&morto]), (true, false));
-    let porta = programa.local_addr().unwrap().port();
-    servico.scan(vec![porta]);
-    assert!(matches!(espera(&rx), Event::Scanned(p) if p == [porta]));
 }
 
 /// O `/api/status` do Agent traz a senha do banco interno.
@@ -181,7 +126,7 @@ fn a_senha_interna_do_agent_e_descartada() {
     assert!(!format!("{:?}", espera(&rx)).contains("nao-deve-ser-lida"));
 
     // Nem em um erro de leitura, com o campo fora do formato esperado.
-    let torto = r#"{"version":"1","config":{"couchdb":"nao-deve-ser-lida"}}"#;
+    let torto = r#"{"version":"1","config":{"web":"nao-deve-ser-lida"}}"#;
     s.estado().falhas.push(("/api/status", 200, torto.into()));
     let erro = c.status().unwrap_err();
     assert_eq!(erro, ApiError::Unexpected);
@@ -368,18 +313,6 @@ fn senha_do_destino_fica_no_agent() {
     servico.portfolio();
     let Event::Portfolio(Ok(p)) = espera(&rx) else { panic!() };
     assert!(!format!("{p:?}").contains("senha-guardada"));
-
-    // Desligar devolve a máscara, e o Agent mantém a senha.
-    servico.save(p.switch("loja.bl", false), String::new());
-    assert!(matches!(espera(&rx), Event::Saved(Ok(_))));
-    assert_eq!(s.estado().sites[0]["upstream"], REAL);
-    assert_eq!(s.estado().sites[0]["enabled"], false);
-
-    // O destino mudou em outro lugar: a recusa chega em linguagem comum.
-    s.estado().sites[0]["upstream"] = json!("http://ana:outra@192.168.0.41:8080");
-    servico.save(p.switch("loja.bl", true), String::new());
-    let Event::Saved(Err(e)) = espera(&rx) else { panic!() };
-    assert!(e.contains("painel completo") && !e.contains("***"), "{e}");
 }
 
 #[test]

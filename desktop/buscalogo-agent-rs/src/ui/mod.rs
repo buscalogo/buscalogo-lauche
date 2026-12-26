@@ -7,7 +7,6 @@
 mod account;
 mod certificates;
 mod domains;
-mod editor;
 mod home;
 mod settings;
 mod sidebar;
@@ -177,7 +176,6 @@ impl App {
         let writing = !self.headless
             && match self.section {
                 Section::Account => self.account.typing(),
-                Section::Domains => self.domains.editing(),
                 _ => false,
             };
         if writing || !self.service.idle() || relaunch.asked() || !relaunch.newer() {
@@ -249,9 +247,7 @@ impl App {
                 self.recheck();
             }
             Event::BackupSaved(saved) => self.account.backup_saved(saved),
-            Event::Saved(result) => self.domains.saved(result, &self.service),
-            Event::Probed(result) => self.domains.probed(result, &self.service),
-            Event::Scanned(ports) => self.domains.scanned(ports),
+            Event::Probed(result) => self.domains.probed(result),
         }
     }
 
@@ -281,7 +277,7 @@ impl App {
                 self.desktop.set_stops_agent(if o.light() { None } else { Some(self.service.daemon.ours()) });
                 let changed = signed_in.is_some_and(|s| self.domains.outdated(s));
                 // Um domínio registrado no site aparece sem a pessoa pedir.
-                let seen = !self.headless && !self.domains.editing();
+                let seen = !self.headless;
                 if self.section == Section::Domains && (back || changed || seen) {
                     self.domains.reload(&self.service);
                 }

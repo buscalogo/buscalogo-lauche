@@ -22,7 +22,7 @@ use models::{
 
 /// Consultas respondidas pelo próprio computador.
 const QUICK: Duration = Duration::from_secs(10);
-/// Pedidos que passam pelo registro de domínios, na rede.
+/// Pedidos que criam, abrem ou copiam a conta.
 const SLOW: Duration = Duration::from_secs(60);
 /// Pedidos que esperam a senha de administrador, às vezes mais de uma vez.
 const PASSWORD: Duration = Duration::from_secs(300);
@@ -56,8 +56,6 @@ pub enum ApiError {
     /// O Agent ainda não leu a conta deste computador: não é o mesmo que não
     /// haver conta.
     AccountUnread,
-    /// O domínio mudou depois de ter sido carregado.
-    Changed,
     /// Não dá para entrar na conta com a chave deste computador.
     KeyLost(KeyState),
 }
@@ -77,7 +75,6 @@ impl fmt::Display for ApiError {
             Self::AccountUnread => {
                 "Não foi possível consultar a conta. Espere um pouco e tente de novo."
             }
-            Self::Changed => "Este domínio mudou em outro lugar. Confira e salve de novo.",
             Self::KeyLost(KeyState::Damaged) => {
                 "A chave desta conta está danificada neste computador. Recupere a conta com a cópia de segurança."
             }
@@ -119,15 +116,7 @@ fn explain(code: u16, raw: &str) -> ApiError {
         ("privateKey inválida", "Esse arquivo está danificado. Tente outra cópia."),
         ("a chave dentro deste backup está danificada", "Esse arquivo está danificado. Tente outra cópia."),
         ("não é a da conta indicada", "A chave desse arquivo não é da conta dele. Tente outra cópia."),
-        (
-            "a senha dele está escondida",
-            "O programa deste endereço usa uma senha que esta janela não mostra. Faça a mudança no painel completo, escrevendo a senha de novo.",
-        ),
         ("já está sendo reparado", REPAIRING),
-        ("não é o dono", "Esse domínio não é seu."),
-        ("sem AAAA", "Este computador ainda não entrou na rede BuscaLogo. Espere um pouco e tente de novo."),
-        ("domínio inválido", "Use só letras sem acento, números e hífen."),
-        ("não registrado", "Esse domínio não está registrado."),
         ("exit status 126", "A senha de administrador não foi confirmada, e a mudança não foi concluída."),
         (
             "exit status 127",
@@ -177,9 +166,6 @@ fn explain(code: u16, raw: &str) -> ApiError {
         "HTTP ",
     ];
     let raw = raw.trim();
-    if raw.contains("nonce inválido") {
-        return ApiError::Changed;
-    }
     // O primeiro texto é o das versões até a 0.1.33.
     if raw.contains("não corresponde à conta") || raw.contains("neste computador é de outra conta") {
         return ApiError::KeyLost(KeyState::Foreign);
@@ -211,18 +197,6 @@ fn sentence(text: &str) -> String {
         out.push('.');
     }
     out
-}
-
-/// Escapa um trecho de URL.
-fn encode(text: &str) -> String {
-    text.bytes().fold(String::new(), |mut out, b| {
-        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-        out
-    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -491,45 +465,6 @@ impl Client {
         })
     }
 
-    // ------------------------------------------------------------ mudanças
-
-    fn signer(&self) -> Result<(Account, Session)> {
-        let Identity { account, session } = self.identity()?;
-        match session {
-            Some(session) if account.logged_in => Ok((account, session)),
-            _ => Err(ApiError::LoginRequired),
-        }
-    }
-
-    /// Confere se o domínio continua como foi carregado.
-    pub fn check_version(&self, record: &DomainRecord) -> Result<()> {
-        let now = self.domains()?.into_iter().find(|d| d.domain == record.domain);
-        match now {
-            Some(d) if d.nonce == record.nonce && d.owner == record.owner => Ok(()),
-            _ => Err(ApiError::Changed),
-        }
-    }
-
-    /// Troca endereços e subdomínios do domínio com uma só assinatura.
-    pub fn save_dns(&self, record: &DomainRecord) -> Result<()> {
-        let (_, session) = self.signer()?;
-        let body = json!({
-            "domain": record.domain,
-            "aaaa": record.aaaa,
-            "a": record.a,
-            "txt": record.txt,
-            "ttl": record.ttl,
-        });
-        let path = format!("/api/registry/{}/update", encode(&record.domain));
-        self.post::<Value>(&path, &body, Some(&session), SLOW).map(drop)
-    }
-
-    /// Cria ou troca o programa que atende um endereço.
-    pub fn save_proxy(&self, host: &str, target: &str, enabled: bool) -> Result<()> {
-        let body = json!({ "host": host, "type": "proxy", "upstream": target, "enabled": enabled });
-        self.post::<Value>("/api/sites", &body, None, SLOW).map(drop)
-    }
-
     // ------------------------------------------------------------- ajustes
 
     /// Um pedido sem dados, como os botões do painel HTML fazem.
@@ -589,11 +524,6 @@ impl Client {
     /// responder.
     pub fn install_update(&self) -> Result<Update> {
         self.act("/api/update/install", PASSWORD)
-    }
-
-    pub fn remove_site(&self, host: &str) -> Result<()> {
-        let request = self.agent.delete(format!("{}/api/sites/{}", self.base, encode(host)));
-        Self::read::<Value>(request.config().timeout_global(Some(SLOW)).build().call()?).map(drop)
     }
 }
 
@@ -688,7 +618,7 @@ mod tests {
         assert_eq!(text(400, r#"{"x":1}"#), GENERIC);
         assert_eq!(text(502, ""), GENERIC);
         assert_eq!(text(400, "padaria.bl já tem dono"), "padaria.bl já tem dono.");
-        assert_eq!(explain(400, "nonce inválido: want 2 got 3"), ApiError::Changed);
+        assert_eq!(text(400, "nonce inválido: want 2 got 3"), GENERIC);
         assert_eq!(explain(401, "faça login"), ApiError::LoginRequired);
         assert_eq!(
             text(502, "o registro de domínios está fora do ar; tente mais tarde"),

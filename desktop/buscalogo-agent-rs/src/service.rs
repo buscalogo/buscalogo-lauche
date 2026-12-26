@@ -13,7 +13,7 @@ use crate::api::models::{Account, Certificate, KeyState, Mesh, SelfUpdate, Statu
 use crate::api::{ApiError, Client, Repair};
 use crate::autostart::Folders;
 use crate::daemon::{Daemon, Started};
-use crate::domains::{Portfolio, Sources, Step, answers};
+use crate::domains::{Portfolio, Sources, answers};
 use crate::secret::{Backup, Password, Saved};
 
 /// Quanto esperar um programa responder.
@@ -74,12 +74,8 @@ pub enum Event {
     Repaired(Result<Repair, ApiError>),
     /// Onde a cópia de segurança foi salva; `None` se a pessoa desistiu.
     BackupSaved(Option<Result<Saved, String>>),
-    /// Fim de uma mudança; o texto já está pronto para a tela.
-    Saved(Result<String, String>),
     /// Quais destinos responderam.
     Probed(HashMap<String, bool>),
-    /// Portas comuns em que há um programa.
-    Scanned(Vec<u16>),
 }
 
 /// Um ajuste deste computador.
@@ -322,11 +318,6 @@ impl Service {
         self.background("arquivo", move |_| Event::BackupChosen(Some(Backup::read(&path))));
     }
 
-    /// Executa as mudanças em ordem e para na primeira que falhar.
-    pub fn save(&self, steps: Vec<Step>, done: String) {
-        self.background("mudanca", move |c| Event::Saved(save(c, &steps).map(|()| done)));
-    }
-
     /// Confere quais destinos têm um programa respondendo.
     ///
     /// Esta conexão sai da própria janela, e não do Agent: abre uma conexão TCP
@@ -336,15 +327,6 @@ impl Service {
     /// apareceria "No ar".
     pub fn probe(&self, targets: Vec<String>) {
         self.background("programas", move |_| Event::Probed(probe(&targets)));
-    }
-
-    pub fn scan(&self, ports: Vec<u16>) {
-        self.background("portas", move |_| {
-            let targets: Vec<String> = ports.iter().map(|p| format!("http://127.0.0.1:{p}")).collect();
-            let up = probe(&targets);
-            let found = ports.iter().zip(&targets).filter(|(_, t)| up.get(*t) == Some(&true));
-            Event::Scanned(found.map(|(p, _)| *p).collect())
-        });
     }
 }
 
@@ -445,29 +427,8 @@ fn portfolio(c: &Client) -> Result<Portfolio, ApiError> {
         certificate: c.certificate().unwrap_or_default(),
         https: status.https(),
         address: c.mesh().map(|m| m.own.address).unwrap_or_default(),
-        settings: status.config,
         account,
     }))
-}
-
-fn save(c: &Client, steps: &[Step]) -> Result<(), String> {
-    // A versão é conferida antes de tudo, para não salvar pela metade.
-    for step in steps {
-        if let Step::SaveDns(record) = step {
-            c.check_version(record).map_err(|e| e.to_string())?;
-        }
-    }
-    for (i, step) in steps.iter().enumerate() {
-        let result = match step {
-            Step::SaveSite { host, target, enabled } => c.save_proxy(host, target, *enabled),
-            Step::RemoveSite { host } => c.remove_site(host),
-            Step::SaveDns(record) => c.save_dns(record),
-        };
-        result.map_err(|e| {
-            if i == 0 { e.to_string() } else { format!("Só parte da mudança foi salva. {e}") }
-        })?;
-    }
-    Ok(())
 }
 
 fn probe(targets: &[String]) -> HashMap<String, bool> {

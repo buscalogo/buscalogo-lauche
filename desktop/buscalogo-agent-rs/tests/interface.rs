@@ -20,7 +20,7 @@ use buscalogo_agent_ui::ui::{App, Parts, setup};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
-use servidor::{ENDERECO, Servidor, dominio};
+use servidor::{ENDERECO, OUTRO, Servidor, dominio};
 
 struct Tela(Harness<'static, App>);
 
@@ -148,56 +148,32 @@ fn diz_o_que_falta_para_o_registro_funcionar() {
 }
 
 #[test]
-fn programa_fechado_pede_confirmacao() {
+fn a_lista_mostra_cada_endereco_e_nao_muda_nada() {
     let s = Servidor::novo();
-    s.estado().dominios.push(dominio("loja.bl", &[]));
-    let porta = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+    let radio = format!("bl1 radio AAAA {OUTRO}");
+    s.estado().dominios.push(dominio("loja.bl", &["bl1 www ALIAS loja.bl", &radio]));
+    s.estado().dominios.push(dominio("parado.bl", &[]));
+    let porta = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let site = |host: &str, kind: &str| json!({ "host": host, "type": kind, "upstream": format!("http://127.0.0.1:{porta}"), "enabled": true });
+    s.estado().sites = vec![site("loja.bl", "proxy")];
     let mut t = Tela::nova(&s.url);
-    t.espera("Tudo funcionando");
     t.clica("Meus domínios");
-    t.clica("Configurar");
-    t.clica("Escolher");
-    t.escreve("Porta do programa", &porta);
-    t.clica("Salvar");
-    t.espera("Nada respondeu aí.");
+    t.espera(&format!("Abre o programa da porta {porta} deste computador"));
+    t.espera("O programa não respondeu. Veja se ele está aberto.");
+    for texto in ["Abre o mesmo que loja.bl", "Outro computador", "Sem nada escolhido", "parado.bl"] {
+        assert!(t.tem(texto), "{texto}");
+    }
+    for botao in ["Configurar", "Mudar", "Escolher", "Desligar", "Criar outro endereço"] {
+        assert!(!t.tem(botao), "{botao}");
+    }
+    // O próprio domínio, www e radio; o que não abre nada não tem botão.
+    let abrir: Vec<_> = t.0.get_all_by_role_and_label(egui::accesskit::Role::Button, "Abrir").collect();
+    assert_eq!(abrir.len(), 3);
+    abrir[0].click();
+    drop(abrir);
+    t.0.step();
+    assert_eq!(t.navegador().as_deref(), Some("https://loja.bl/"));
     assert!(s.mudancas().is_empty());
-    t.clica("Salvar assim mesmo");
-    t.espera("loja.bl foi salvo.");
-    assert_eq!(s.mudancas().len(), 1);
-}
-
-#[test]
-fn cria_e_exclui_um_subdominio() {
-    let s = Servidor::novo();
-    s.estado().dominios.push(dominio("loja.bl", &["bl1 www ALIAS loja.bl"]));
-    let mut t = Tela::nova(&s.url);
-    t.espera("Tudo funcionando");
-    t.clica("Meus domínios");
-    t.clica("Configurar");
-    t.clica("Criar outro endereço em loja.bl");
-    t.escreve("Nome", "radio");
-    t.espera("Outro computador da rede BuscaLogo");
-    t.0.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Outro computador da rede BuscaLogo")
-        .click();
-    t.0.step();
-    t.0.step();
-    t.escreve("Endereço ou nome do computador", "musica.bl");
-    t.clica("Salvar");
-    t.espera("radio.loja.bl foi salvo.");
-    let txt = &s.mudancas()[0].corpo["txt"];
-    assert_eq!(*txt, json!(["bl1 radio ALIAS musica.bl", "bl1 www ALIAS loja.bl"]));
-
-    t.espera("Abre o mesmo que musica.bl");
-    // Um campo por linha: o segundo "Mudar" é o de radio.loja.bl.
-    let botoes: Vec<_> = t.0.get_all_by_role_and_label(egui::accesskit::Role::Button, "Mudar").collect();
-    botoes[0].click();
-    drop(botoes);
-    t.0.step();
-    t.clica("Excluir endereço");
-    assert_eq!(s.mudancas().len(), 1, "o primeiro clique só pede confirmação");
-    t.clica("Confirmar exclusão");
-    t.espera("radio.loja.bl foi excluído.");
-    assert_eq!(s.mudancas()[1].corpo["txt"], json!(["bl1 www ALIAS loja.bl"]));
 }
 
 #[test]
@@ -451,7 +427,7 @@ fn entrada_recusada_pela_chave_leva_a_copia() {
 }
 
 #[test]
-fn senha_no_destino_nao_aparece_nem_e_copiada() {
+fn senha_no_destino_nao_aparece() {
     for chave in [Some("ok"), None] {
         let s = Servidor::novo();
         s.estado().chave = chave;
@@ -462,23 +438,9 @@ fn senha_no_destino_nao_aparece_nem_e_copiada() {
         let mut t = Tela::nova(&s.url);
         t.espera("Tudo funcionando");
         t.clica("Meus domínios");
-        t.clica("Configurar");
         t.espera("Abre o programa da porta 1 deste computador");
-        // O primeiro "Mudar" é o do próprio domínio.
-        t.0.get_all_by_role_and_label(egui::accesskit::Role::Button, "Mudar").next().unwrap().click();
-        t.0.step();
-        t.espera("O programa atual usa uma senha");
-        t.clica("Salvar");
-        t.espera("Escreva a porta do programa");
         let tela = format!("{:?}", t.0.root());
         assert!(!tela.contains("segredo") && !tela.contains("***"));
-        t.clica("Cancelar");
-        t.clica("Criar outro endereço em loja.bl");
-        t.espera("Novo endereço");
-        // Só a versão nova esconde a senha; na antiga a cópia ainda funciona.
-        assert_eq!(t.tem("Para abrir o mesmo que loja.bl, use o painel completo"), chave.is_some());
-        assert_eq!(t.tem("O mesmo que outro endereço"), chave.is_none());
-        assert!(s.mudancas().is_empty());
     }
 }
 
@@ -831,7 +793,6 @@ fn site_so_esta_no_ar_com_o_https_funcionando() {
     t.espera("Fora do ar");
     assert!(!t.tem("No ar"));
     (s.estado().https, s.estado().porta_https) = (true, 8443);
-    t.clica("Configurar");
     t.espera("Outro programa deste computador ocupa a porta dos sites");
     s.estado().porta_https = 443;
     t.espera("No ar");

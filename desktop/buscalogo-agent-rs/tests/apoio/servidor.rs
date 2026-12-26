@@ -524,44 +524,6 @@ fn responder(e: &mut Estado, p: &Pedido) -> (u16, Value) {
             (200, json!({ "sites": if e.sites.is_empty() { Value::Null } else { json!(sites(e)) } }))
         }
         ("GET", "/api/registry") => (200, json!({ "ok": true, "domains": e.dominios })),
-        ("POST", _) if caminho.starts_with("/api/registry/") && caminho.ends_with("/update") => {
-            if !assinado {
-                return erro(401, "faça login");
-            }
-            let nome = caminho.split('/').nth(3).unwrap_or_default();
-            let Some(d) = e.dominios.iter_mut().find(|d| d["domain"] == nome) else {
-                return erro(400, "domínio não registrado");
-            };
-            for campo in ["aaaa", "txt", "ttl"] {
-                d[campo] = p.corpo[campo].clone();
-            }
-            d["nonce"] = json!(d["nonce"].as_u64().unwrap_or(0) + 1);
-            (200, json!({ "ok": true, "record": d }))
-        }
-        ("POST", "/api/sites") => {
-            let mut novo = p.corpo.clone();
-            let destino = novo["upstream"].as_str().unwrap_or_default().to_owned();
-            if e.chave.is_some() {
-                let guardado = e.sites.iter().find(|s| s["host"] == novo["host"]);
-                let guardado = guardado.and_then(|s| s["upstream"].as_str()).unwrap_or_default();
-                if mascara(guardado) == destino {
-                    novo["upstream"] = json!(guardado);
-                } else if destino.contains(":***@") {
-                    return erro(
-                        400,
-                        "o endereço mudou e a senha dele está escondida (***); escreva a senha de novo",
-                    );
-                }
-            }
-            e.sites.retain(|s| s["host"] != novo["host"]);
-            e.sites.push(novo);
-            (200, json!({ "ok": true }))
-        }
-        ("DELETE", _) if caminho.starts_with("/api/sites/") => {
-            let nome = caminho.rsplit('/').next().unwrap_or_default();
-            e.sites.retain(|s| s["host"] != nome);
-            (200, json!({ "ok": true }))
-        }
         _ => erro(404, "rota desconhecida"),
     }
 }

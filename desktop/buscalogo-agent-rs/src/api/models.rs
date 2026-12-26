@@ -126,8 +126,6 @@ pub struct System {
 pub struct Settings {
     pub api: ApiSettings,
     pub web: WebSettings,
-    pub couchdb: PortSetting,
-    pub registry: RegistrySettings,
     #[serde(deserialize_with = "nullable")]
     pub sites: Vec<SiteEntry>,
 }
@@ -141,7 +139,6 @@ pub struct ApiSettings {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct WebSettings {
-    pub port: u16,
     pub tls: TlsSettings,
 }
 
@@ -151,18 +148,6 @@ pub struct TlsSettings {
     pub port: u16,
     pub enabled: Option<bool>,
     pub mode: String,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct PortSetting {
-    pub port: u16,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct RegistrySettings {
-    pub listen_port: u16,
 }
 
 /// Um site publicado por este computador.
@@ -420,12 +405,7 @@ pub struct DomainRecord {
     #[serde(deserialize_with = "nullable")]
     pub aaaa: Vec<String>,
     #[serde(deserialize_with = "nullable")]
-    pub a: Vec<String>,
-    #[serde(deserialize_with = "nullable")]
     pub txt: Vec<String>,
-    pub ttl: i64,
-    /// Sobe a cada mudança.
-    pub nonce: u64,
 }
 
 #[derive(Deserialize)]
