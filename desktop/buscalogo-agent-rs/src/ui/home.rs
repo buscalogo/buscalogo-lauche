@@ -142,7 +142,11 @@ fn facts(o: &Overview, config: &Config) -> Vec<Fact> {
         Some(a) if a.has_account => {
             (Tone::Attention, "Conta fechada".to_owned(), "Entre nela para usar seus domínios")
         }
-        Some(_) => (Tone::Attention, "Nenhuma conta".to_owned(), "Crie uma para registrar domínios"),
+        Some(_) => (
+            Tone::Attention,
+            "Nenhuma conta".to_owned(),
+            "Crie uma para registrar domínios no site registro.bl",
+        ),
     };
     let account = Fact { icon: Icon::User, label: "Sua conta", tone, value, detail: detail.into() };
 
@@ -215,7 +219,7 @@ pub fn show(
             ui.add_space(4.0);
             ui.add(
                 Alert::new(
-                    "Ele abre os sites .bl e .lo, e não precisa de conta. Os domínios ficam no painel completo. \
+                    "Ele abre os sites .bl e .lo, e não precisa de conta. Os domínios são registrados no site registro.bl. \
                      Para publicar sites deste computador, é preciso o BuscaLogo Agent no lugar dele.",
                 )
                 .title("Este computador usa o BuscaLogo DNS"),

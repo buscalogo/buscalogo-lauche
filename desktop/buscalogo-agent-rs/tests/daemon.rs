@@ -177,6 +177,7 @@ fn espera(pronto: impl Fn() -> bool) {
 fn a_janela_nova_herda_o_agent_e_so_troca_por_um_arquivo_mais_novo() {
     let f = Falso::novo("troca", None);
     let s = Servidor::em(&format!("127.0.0.1:{}", f.porta));
+    s.estado().conta = false;
     let arquivo = f.pasta.join("janela");
     std::fs::write(&arquivo, "").unwrap();
     let troca = Arc::new(Relaunch::of(&arquivo).unwrap());
@@ -194,11 +195,12 @@ fn a_janela_nova_herda_o_agent_e_so_troca_por_um_arquivo_mais_novo() {
     passa(&mut t);
     assert_eq!(troca.take(), None);
     // Ninguém perde o que está escrevendo.
-    t.get_by_label("Meus domínios").click();
-    aparece(&mut t, "Você ainda não tem domínios");
-    t.get_by_role(egui::accesskit::Role::TextInput).focus();
+    t.get_by_label("Minha conta").click();
+    aparece(&mut t, "Esqueceu a senha?");
+    let campo = (egui::accesskit::Role::TextInput, "Nome de usuário");
+    t.get_by_role_and_label(campo.0, campo.1).focus();
     t.step();
-    t.get_by_role(egui::accesskit::Role::TextInput).type_text("loja");
+    t.get_by_role_and_label(campo.0, campo.1).type_text("ana");
     t.step();
     let depois = std::time::SystemTime::now() + Duration::from_secs(5);
     std::fs::File::options().write(true).open(&arquivo).unwrap().set_modified(depois).unwrap();

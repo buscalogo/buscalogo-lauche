@@ -16,9 +16,8 @@ use ureq::http::{Response, Uri};
 use zeroize::Zeroizing;
 
 use models::{
-    Account, AccountAnswer, AccountReply, AutostartReply, Availability, Certificate, DatabaseReply, DnsReply,
-    DomainRecord, KeyState, LookupReply, Mesh, MeshReply, RegisterReply, RegistryList, SelfUpdate, SiteEntry,
-    SiteList, Status, TrustReply, Update,
+    Account, AccountAnswer, AccountReply, AutostartReply, Certificate, DatabaseReply, DnsReply, DomainRecord,
+    KeyState, Mesh, MeshReply, RegistryList, SelfUpdate, SiteEntry, SiteList, Status, TrustReply, Update,
 };
 
 /// Consultas respondidas pelo próprio computador.
@@ -125,13 +124,10 @@ fn explain(code: u16, raw: &str) -> ApiError {
             "O programa deste endereço usa uma senha que esta janela não mostra. Faça a mudança no painel completo, escrevendo a senha de novo.",
         ),
         ("já está sendo reparado", REPAIRING),
-        ("já registrado", "Esse nome já tem dono."),
         ("não é o dono", "Esse domínio não é seu."),
-        ("rate limit", "Você já registrou muitos nomes na última hora. Espere um pouco e tente de novo."),
         ("sem AAAA", "Este computador ainda não entrou na rede BuscaLogo. Espere um pouco e tente de novo."),
         ("domínio inválido", "Use só letras sem acento, números e hífen."),
         ("não registrado", "Esse domínio não está registrado."),
-        ("sem autorização do emissor", "O registro de domínios não autorizou esse nome."),
         ("exit status 126", "A senha de administrador não foi confirmada, e a mudança não foi concluída."),
         (
             "exit status 127",
@@ -404,12 +400,6 @@ impl Client {
         self.get("/api/ca/status", QUICK)
     }
 
-    /// Pergunta ao registro de domínios a situação de um nome.
-    pub fn lookup(&self, domain: &str) -> Result<Availability> {
-        let path = format!("/api/dominios/consulta?nome={}", encode(domain));
-        self.get::<LookupReply>(&path, SLOW).map(|r| r.situacao)
-    }
-
     // --------------------------------------------------------------- conta
 
     /// Cria a conta deste computador e entra nela.
@@ -508,20 +498,6 @@ impl Client {
         match session {
             Some(session) if account.logged_in => Ok((account, session)),
             _ => Err(ApiError::LoginRequired),
-        }
-    }
-
-    /// Registra o nome, apontado para este computador.
-    pub fn register(&self, domain: &str) -> Result<()> {
-        let (account, session) = self.signer()?;
-        let body = json!({ "domain": domain });
-        let reply: RegisterReply = self.post("/api/registry/register", &body, Some(&session), SLOW)?;
-        // O emissor devolve o registro original a quem já foi dono; depois de
-        // uma transferência ele não vale mais.
-        if owns(&account, &reply.record) {
-            Ok(())
-        } else {
-            Err(ApiError::Refused(format!("{domain} já tem dono.")))
         }
     }
 
@@ -712,7 +688,6 @@ mod tests {
         assert_eq!(text(400, r#"{"x":1}"#), GENERIC);
         assert_eq!(text(502, ""), GENERIC);
         assert_eq!(text(400, "padaria.bl já tem dono"), "padaria.bl já tem dono.");
-        assert_eq!(text(400, "domínio já registrado (First-Valid-Wins)"), "Esse nome já tem dono.");
         assert_eq!(explain(400, "nonce inválido: want 2 got 3"), ApiError::Changed);
         assert_eq!(explain(401, "faça login"), ApiError::LoginRequired);
         assert_eq!(

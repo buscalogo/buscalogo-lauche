@@ -111,36 +111,40 @@ fn agent_desligado_e_depois_ligado() {
 }
 
 #[test]
-fn procura_registra_e_escolhe_o_que_abre() {
+fn registrar_e_no_site_e_o_dominio_novo_aparece_sozinho() {
     let s = Servidor::novo();
-    let programa = TcpListener::bind("127.0.0.1:0").unwrap();
-    let porta = programa.local_addr().unwrap().port().to_string();
     let mut t = Tela::nova(&s.url);
     t.espera("Tudo funcionando");
     t.clica("Meus domínios");
     t.espera("Você ainda não tem domínios");
+    assert!(t.tem("Ele nunca recebe a sua chave") && !t.tem("Procurar"));
+    t.0.get_by_role_and_label(egui::accesskit::Role::Button, "Abrir o registro.bl").click();
+    t.0.step();
+    assert_eq!(t.navegador().as_deref(), Some("https://registro.bl/"));
+    // O que o site faz, com a janela aberta.
+    s.estado().dominios.push(dominio("loja.bl", &[]));
+    t.espera("loja.bl");
+    assert!(!t.tem("Você ainda não tem domínios") && s.mudancas().is_empty());
+}
 
-    t.escreve("Nome do domínio", "ocupado");
-    t.clica("Procurar");
-    t.espera("ocupado.bl já tem dono.");
-    t.escreve("Nome do domínio", "2");
-    t.clica("Procurar");
-    t.espera("ocupado2.bl está livre");
-    assert!(s.mudancas().is_empty(), "procurar não muda nada");
-    t.clica("Registrar ocupado2.bl");
-    t.espera("Pronto, ocupado2.bl é seu.");
-    t.espera("O que abre em ocupado2.bl?");
+/// O botão não leva a um site que não abre ou que o Agent recusaria.
+#[test]
+fn diz_o_que_falta_para_o_registro_funcionar() {
+    let s = Servidor::novo();
+    s.estado().dns = false;
+    let mut t = Tela::nova(&s.url);
+    t.clica("Meus domínios");
+    t.espera("O site só abre com os endereços .bl ativados");
+    assert!(!t.tem("Abrir o registro.bl"));
+    t.clica("Ir para Ajustes");
+    t.espera("Certificado nos navegadores");
 
-    t.escreve("Porta do programa", &porta);
-    t.clica("Salvar");
-    t.espera("ocupado2.bl foi salvo.");
-    let enviado = s.mudancas();
-    assert_eq!(enviado.len(), 2);
-    assert_eq!(enviado[0].corpo, json!({ "domain": "ocupado2.bl" }));
-    assert_eq!(
-        enviado[1].corpo,
-        json!({ "host": "ocupado2.bl", "type": "proxy", "upstream": format!("http://127.0.0.1:{porta}"), "enabled": true })
-    );
+    let s = Servidor::novo();
+    s.estado().escuta = "0.0.0.0:9970";
+    let mut t = Tela::nova(&s.url);
+    t.clica("Meus domínios");
+    t.espera("está aberto para a rede");
+    assert!(!t.tem("Abrir o registro.bl") && t.tem("Abrir o painel completo"));
 }
 
 #[test]

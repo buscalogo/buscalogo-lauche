@@ -219,8 +219,6 @@ impl App {
             Event::Overview(result) => self.answered(result),
             Event::Portfolio(result) => self.domains.received(result, &self.service),
             Event::Certificate(result) => self.certificates.received(result),
-            Event::Looked { name, result } => self.domains.looked(&name, result),
-            Event::Registered { name, result } => self.domains.registered(&name, result, &self.service),
             Event::Account { change, result } => {
                 self.account.changed(change, &result);
                 if let (Ok(account), Some(o)) = (result, &mut self.overview) {
@@ -282,7 +280,9 @@ impl App {
                 self.tried = true;
                 self.desktop.set_stops_agent(if o.light() { None } else { Some(self.service.daemon.ours()) });
                 let changed = signed_in.is_some_and(|s| self.domains.outdated(s));
-                if self.section == Section::Domains && (back || changed) {
+                // Um domínio registrado no site aparece sem a pessoa pedir.
+                let seen = !self.headless && !self.domains.editing();
+                if self.section == Section::Domains && (back || changed || seen) {
                     self.domains.reload(&self.service);
                 }
                 let version = &o.status.version;
@@ -466,9 +466,10 @@ impl App {
             }
             (None, Some(o)) => {
                 let key = o.account.as_ref().map(|a| a.key).unwrap_or_default();
-                let leave = self.domains.show(ui, key, &self.service);
+                let leave = self.domains.show(ui, key, o.status.registry_site(), &self.service);
                 panel |= leave.panel;
                 next = leave.account.then_some(Section::Account);
+                next = next.or(leave.settings.then_some(Section::Settings));
             }
         });
         match clicked {

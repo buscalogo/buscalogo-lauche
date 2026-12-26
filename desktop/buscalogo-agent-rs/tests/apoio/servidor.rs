@@ -46,6 +46,8 @@ pub struct Estado {
     pub estranho: bool,
     /// Quem responde é o BuscaLogo DNS: só rede e DNS, com as outras rotas fechadas.
     pub cliente_leve: bool,
+    /// Onde a API atende, segundo a configuração.
+    pub escuta: &'static str,
     /// O BuscaLogo DNS se atualiza sozinho? `None`: ele não informa.
     pub autoatualiza: Option<bool>,
     pub atualizacao: bool,
@@ -94,6 +96,7 @@ pub struct Servidor {
     estado: Arc<Mutex<Estado>>,
 }
 
+#[allow(dead_code)]
 pub fn dominio(nome: &str, txt: &[&str]) -> Value {
     json!({ "domain": nome, "owner": DONO, "aaaa": [ENDERECO], "txt": txt, "ttl": 300, "nonce": 1 })
 }
@@ -121,6 +124,7 @@ impl Servidor {
             sabe_que_nao_sabe: false,
             estranho: false,
             cliente_leve: false,
+            escuta: "127.0.0.1:9970",
             autoatualiza: Some(true),
             atualizacao: false,
             versao: "0.1.30",
@@ -361,7 +365,7 @@ fn responder(e: &mut Estado, p: &Pedido) -> (u16, Value) {
                 "services": { "coredns": servico(true), "yggdrasil": servico(true), "couchdb": servico(true) },
                 "system": { "platform": e.sistema, "uses_buscalogo_dns": e.dns },
                 "config": {
-                    "api": { "listen": "127.0.0.1:9970" }, "web": { "port": 80, "tls": { "port": 443 } },
+                    "api": { "listen": e.escuta }, "web": { "port": 80, "tls": { "port": 443 } },
                     "couchdb": { "port": 5984, "admin_password": "nao-deve-ser-lida" },
                     "registry": { "listen_port": 0 }, "sites": sites(e),
                 },
@@ -520,26 +524,6 @@ fn responder(e: &mut Estado, p: &Pedido) -> (u16, Value) {
             (200, json!({ "sites": if e.sites.is_empty() { Value::Null } else { json!(sites(e)) } }))
         }
         ("GET", "/api/registry") => (200, json!({ "ok": true, "domains": e.dominios })),
-        ("GET", _) if caminho.starts_with("/api/dominios/consulta?nome=") => {
-            let nome = caminho.rsplit('=').next().unwrap_or_default();
-            let situacao = match nome {
-                _ if nome.contains('%') => "invalido",
-                "banco.bl" => "reservado",
-                _ if e.dominios.iter().any(|d| d["domain"] == nome) => "registrado",
-                _ => "livre",
-            };
-            (200, json!({ "dominio": nome, "situacao": situacao }))
-        }
-        ("POST", "/api/registry/register") if !assinado => erro(401, "faça login"),
-        ("POST", "/api/registry/register") => {
-            let nome = p.corpo["domain"].as_str().unwrap_or_default();
-            if e.dominios.iter().any(|d| d["domain"] == nome) {
-                return erro(400, &format!("{nome} já tem dono"));
-            }
-            let novo = dominio(nome, &[]);
-            e.dominios.push(novo.clone());
-            (200, json!({ "ok": true, "record": novo }))
-        }
         ("POST", _) if caminho.starts_with("/api/registry/") && caminho.ends_with("/update") => {
             if !assinado {
                 return erro(401, "faça login");

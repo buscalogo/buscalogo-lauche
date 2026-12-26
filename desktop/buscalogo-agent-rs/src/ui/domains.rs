@@ -1,34 +1,24 @@
-//! Tela "Meus domínios": procurar, registrar e escolher o que cada um abre.
+//! Tela "Meus domínios": o que cada um abre. Registrar é no site registro.bl.
 
 use std::collections::HashMap;
 
 use egui::{Key, Ui};
-use fastframe_ui::{Alert, Button, GroupBox, Input, Label, Link, Picker, Progress, TextRole, picker_styles};
+use fastframe_ui::{Alert, Button, GroupBox, Input, Label, Link, Progress, TextRole};
 
 use super::editor::{Form, Output};
 use super::widgets::{Tone, column, hint, muted, open, page, rule, state};
 use crate::api::ApiError;
-use crate::api::models::{Availability, Https, KeyState};
-use crate::domains::{COMMON_PORTS, Choice, Domain, Health, Opens, Portfolio, valid_domain_label};
+use crate::api::models::{Https, KeyState, RegistrySite};
+use crate::domains::{COMMON_PORTS, Choice, Domain, Health, Opens, Portfolio};
 use crate::service::Service;
 
-const TLDS: [&str; 2] = [".bl", ".lo"];
+/// Onde os domínios são registrados. O site pede a este Agent que assine.
+const REGISTRY: &str = "https://registro.bl/";
 /// Largura das colunas de situação e de botões.
 const STATE: f32 = 164.0;
 const ACTIONS: f32 = 178.0;
 /// A partir de quantos domínios aparece o filtro.
 const FILTER_FROM: usize = 8;
-
-#[derive(Default)]
-enum Search {
-    #[default]
-    Idle,
-    Looking(String),
-    Free(String),
-    Registering(String),
-    /// Resposta final: não dá para registrar.
-    Answer(String),
-}
 
 /// Aviso no alto da tela, com o tom.
 type Note = Option<(Tone, String)>;
@@ -38,14 +28,9 @@ pub struct DomainsView {
     portfolio: Option<Portfolio>,
     loading: bool,
     error: Option<String>,
-    label: String,
-    tld: usize,
-    search: Search,
     filter: String,
     /// O domínio aberto.
     current: Option<String>,
-    /// Domínio recém-registrado, a abrir quando a lista chegar.
-    open_next: Option<String>,
     form: Option<Form>,
     note: Note,
     saving: bool,
@@ -56,9 +41,9 @@ pub struct DomainsView {
 impl DomainsView {
     // ------------------------------------------------------------- eventos
 
-    /// Há um domínio aberto para mudar, ou um nome sendo procurado?
+    /// Há um domínio aberto para mudar?
     pub fn editing(&self) -> bool {
-        self.form.is_some() || !self.label.is_empty()
+        self.form.is_some()
     }
 
     /// Pede a lista de novo, se ainda não foi pedida.
@@ -104,14 +89,6 @@ impl DomainsView {
             self.current = None;
             self.form = None;
         }
-        // O próximo passo de um domínio novo já fica aberto.
-        if let Some(name) = self.open_next.take()
-            && let Some(d) = portfolio.domain(&name)
-        {
-            self.form = Some(Form::new(&portfolio, d, Some(&name)));
-            service.scan(scannable(&portfolio));
-            self.current = Some(name);
-        }
         self.portfolio = Some(portfolio);
     }
 
@@ -120,42 +97,6 @@ impl DomainsView {
         if let Some(p) = &mut self.portfolio {
             p.https = https;
         }
-    }
-
-    pub fn looked(&mut self, name: &str, result: Result<Availability, ApiError>) {
-        // Uma busca mais nova já tomou o lugar desta.
-        if !matches!(&self.search, Search::Looking(n) if n == name) {
-            return;
-        }
-        let mine = self.portfolio.as_ref().is_some_and(|p| p.domain(name).is_some());
-        self.search = match result {
-            Ok(_) if mine => {
-                self.open_domain(name.to_owned());
-                Search::Idle
-            }
-            Ok(Availability::Livre) => Search::Free(name.to_owned()),
-            Ok(Availability::Registrado) => Search::Answer(format!("{name} já tem dono.")),
-            Ok(Availability::Reservado) => Search::Answer(format!("{name} é um nome reservado.")),
-            Ok(Availability::Invalido) => {
-                Search::Answer("Use só letras sem acento, números e hífen.".to_owned())
-            }
-            Err(e) => Search::Answer(e.to_string()),
-        };
-    }
-
-    pub fn registered(&mut self, name: &str, result: Result<(), ApiError>, service: &Service) {
-        self.search = match result {
-            Ok(()) => {
-                self.label.clear();
-                self.open_domain(name.to_owned());
-                self.note =
-                    Some((Tone::Good, format!("Pronto, {name} é seu. Agora escolha o que abre nele.")));
-                self.open_next = Some(name.to_owned());
-                self.reload_again(service);
-                Search::Idle
-            }
-            Err(e) => Search::Answer(e.to_string()),
-        };
     }
 
     pub fn saved(&mut self, result: Result<String, String>, service: &Service) {
@@ -250,25 +191,6 @@ impl DomainsView {
         self.save(&host, &choice, service);
     }
 
-    fn look_up(&mut self, service: &Service) {
-        let typed = self.label.trim().to_lowercase();
-        // Quem digita a terminação junto escolhe por ali.
-        let (label, tld) = TLDS
-            .iter()
-            .enumerate()
-            .find_map(|(i, t)| Some((typed.strip_suffix(t)?.to_owned(), i)))
-            .unwrap_or((typed, self.tld));
-        if !valid_domain_label(&label) {
-            self.search = Search::Answer("Use só letras sem acento, números e hífen.".to_owned());
-            return;
-        }
-        self.tld = tld;
-        let name = format!("{label}{}", TLDS[tld]);
-        self.label = label;
-        self.search = Search::Looking(name.clone());
-        service.lookup(name);
-    }
-
     fn act(&mut self, action: Action, service: &Service) {
         match action {
             Action::Open(name) => self.open_domain(name),
@@ -288,11 +210,6 @@ impl DomainsView {
                 self.saving = true;
                 service.save(steps, done);
             }
-            Action::LookUp => self.look_up(service),
-            Action::Register(name) => {
-                self.search = Search::Registering(name.clone());
-                service.register(name);
-            }
             Action::Reload => self.reload(service),
         }
     }
@@ -300,8 +217,8 @@ impl DomainsView {
     // ------------------------------------------------------------- desenho
 
     /// Para onde a pessoa pediu para ir, fora desta tela. `key`: a chave
-    /// da conta neste computador.
-    pub fn show(&mut self, ui: &mut Ui, key: KeyState, service: &Service) -> Leave {
+    /// da conta neste computador. `site`: se o registro.bl abre e funciona aqui.
+    pub fn show(&mut self, ui: &mut Ui, key: KeyState, site: RegistrySite, service: &Service) -> Leave {
         let mut out = Out::default();
         // Fora da tela enquanto é desenhado, para ela poder mudar o resto.
         let portfolio = self.portfolio.take();
@@ -311,14 +228,14 @@ impl DomainsView {
             Some(p) if !p.signed_in => locked(ui, key, &mut out),
             Some(p) => match self.current.as_ref().and_then(|c| p.domain(c)) {
                 Some(d) => self.domain(ui, p, d, &mut out),
-                None => self.list(ui, p, &mut out),
+                None => self.list(ui, p, site, &mut out),
             },
         });
         self.portfolio = portfolio;
         for action in out.actions {
             self.act(action, service);
         }
-        Leave { panel: out.panel, account: out.account }
+        Leave { panel: out.panel, account: out.account, settings: out.settings }
     }
 
     fn first_load(&self, ui: &mut Ui, out: &mut Out) {
@@ -340,7 +257,7 @@ impl DomainsView {
         }
     }
 
-    fn list(&mut self, ui: &mut Ui, p: &Portfolio, out: &mut Out) {
+    fn list(&mut self, ui: &mut Ui, p: &Portfolio, site: RegistrySite, out: &mut Out) {
         ui.horizontal(|ui| {
             title(ui, "Meus domínios");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -351,12 +268,12 @@ impl DomainsView {
             });
         });
         ui.add_space(6.0);
-        self.search_box(ui, out);
+        registry_box(ui, site, out);
         ui.add_space(12.0);
         self.messages(ui);
         if p.domains.is_empty() {
             ui.add(Label::new("Você ainda não tem domínios").font(TextRole::Title3));
-            muted(ui, "Procure um nome acima. Se estiver livre, ele é seu em um clique.");
+            muted(ui, "Registre o primeiro no site. Ele aparece aqui sozinho, em alguns segundos.");
             return;
         }
         if p.domains.len() >= FILTER_FROM {
@@ -388,57 +305,6 @@ impl DomainsView {
             });
             ui.add_space(8.0);
         }
-    }
-
-    fn search_box(&mut self, ui: &mut Ui, out: &mut Out) {
-        let busy = matches!(self.search, Search::Looking(_) | Search::Registering(_));
-        GroupBox::new().fill().show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 8.0;
-            ui.add(Label::new("Registrar um domínio novo").font(TextRole::Headline));
-            ui.horizontal(|ui| {
-                let field = Input::new(&mut self.label)
-                    .id_salt("procurar")
-                    .accessibility_label("Nome do domínio")
-                    .placeholder("padaria")
-                    .char_limit(66)
-                    .width((ui.available_width() - 230.0).clamp(160.0, 340.0))
-                    .disabled(busy)
-                    .show(ui);
-                let tlds = Picker::new("terminacao", &mut self.tld).items(TLDS.into_iter().enumerate());
-                let picked = ui
-                    .add(tlds.style(&picker_styles::Segmented).label("Terminação").disabled(busy))
-                    .changed();
-                if field.response.changed() || picked {
-                    self.search = Search::Idle;
-                }
-                let empty = self.label.trim().is_empty();
-                let looking = matches!(self.search, Search::Looking(_));
-                let button = Button::new("Procurar").loading(looking).disabled(busy || empty);
-                if (ui.add(button).clicked() || field.submitted) && !busy && !empty {
-                    out.actions.push(Action::LookUp);
-                }
-            });
-            match &self.search {
-                Search::Idle => {}
-                Search::Looking(name) => {
-                    muted(ui, &format!("Procurando {name}…"));
-                }
-                Search::Free(name) => {
-                    ui.horizontal(|ui| {
-                        ui.set_min_height(36.0);
-                        state(ui, Tone::Good, &format!("{name} está livre"));
-                        if ui.add(Button::primary(format!("Registrar {name}"))).clicked() {
-                            out.actions.push(Action::Register(name.clone()));
-                        }
-                    });
-                    hint(ui, "O registro é público na rede e fica ligado à sua conta.");
-                }
-                Search::Registering(name) => {
-                    muted(ui, &format!("Registrando {name}… Isso pode levar até um minuto."));
-                }
-                Search::Answer(text) => state(ui, Tone::Attention, text),
-            }
-        });
     }
 
     fn summary_row(&self, ui: &mut Ui, p: &Portfolio, d: &Domain, out: &mut Out) {
@@ -592,8 +458,6 @@ enum Action {
     CloseForm,
     Submit(String, Choice),
     Switch(String, bool),
-    LookUp,
-    Register(String),
     Reload,
 }
 
@@ -604,11 +468,14 @@ struct Out {
     panel: bool,
     /// Ir para Minha conta.
     account: bool,
+    /// Ir para Ajustes.
+    settings: bool,
 }
 
 pub struct Leave {
     pub panel: bool,
     pub account: bool,
+    pub settings: bool,
 }
 
 fn title(ui: &mut Ui, text: &str) {
@@ -645,6 +512,34 @@ fn tone(health: Health) -> Tone {
     }
 }
 
+/// Leva ao site em que os domínios são registrados, ou ao que falta para ele
+/// funcionar aqui.
+fn registry_box(ui: &mut Ui, site: RegistrySite, out: &mut Out) {
+    GroupBox::new().fill().show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 8.0;
+        ui.set_width(ui.available_width());
+        ui.add(Label::new("Registrar um domínio novo").font(TextRole::Headline));
+        muted(ui, "O registro é feito no site registro.bl. Ele nunca recebe a sua chave: quem assina os pedidos com ela é este programa.");
+        match site {
+            RegistrySite::Ready => {
+                if ui.add(Button::primary("Abrir o registro.bl")).clicked() {
+                    open(ui, REGISTRY);
+                }
+                hint(ui, "Na primeira vez, o site pede a sua autorização para usar este programa.");
+            }
+            RegistrySite::NoDns => {
+                state(ui, Tone::Attention, "O site só abre com os endereços .bl ativados neste computador");
+                out.settings |= ui.add(Button::primary("Ir para Ajustes")).clicked();
+            }
+            RegistrySite::Refused => {
+                state(ui, Tone::Attention, "O acesso a este Agent está aberto para a rede, e assim o site não pode usá-lo");
+                hint(ui, "Neste caso, registre pelo painel completo.");
+                out.panel |= ui.add(Button::primary("Abrir o painel completo")).clicked();
+            }
+        }
+    });
+}
+
 /// Sem conta aberta.
 fn locked(ui: &mut Ui, key: KeyState, out: &mut Out) {
     title(ui, "Meus domínios");
@@ -662,7 +557,7 @@ fn locked(ui: &mut Ui, key: KeyState, out: &mut Out) {
     } else {
         (
             "Entre na sua conta",
-            "Os domínios pertencem à sua conta. Entre nela, ou crie uma, para registrar e administrar.",
+            "Os domínios pertencem à sua conta. Entre nela, ou crie uma, para vê-los aqui e registrar outros no site registro.bl.",
         )
     };
     ui.add(Label::new(heading).font(TextRole::Title3));
@@ -674,18 +569,4 @@ fn locked(ui: &mut Ui, key: KeyState, out: &mut Out) {
 /// Portas comuns que podem ser publicadas.
 fn scannable(p: &Portfolio) -> Vec<u16> {
     COMMON_PORTS.into_iter().filter(|port| !p.own_ports.contains(port)).collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn busca_antiga_nao_troca_a_resposta() {
-        let mut v = DomainsView { search: Search::Looking("nova.bl".into()), ..Default::default() };
-        v.looked("velha.bl", Ok(Availability::Livre));
-        assert!(matches!(&v.search, Search::Looking(n) if n == "nova.bl"));
-        v.looked("nova.bl", Ok(Availability::Livre));
-        assert!(matches!(&v.search, Search::Free(n) if n == "nova.bl"));
-    }
 }

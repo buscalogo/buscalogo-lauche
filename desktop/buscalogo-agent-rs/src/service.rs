@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use crate::api::models::{Account, Availability, Certificate, KeyState, Mesh, SelfUpdate, Status, Update};
+use crate::api::models::{Account, Certificate, KeyState, Mesh, SelfUpdate, Status, Update};
 use crate::api::{ApiError, Client, Repair};
 use crate::autostart::Folders;
 use crate::daemon::{Daemon, Started};
@@ -54,15 +54,6 @@ pub enum Event {
     Overview(Result<Box<Overview>, ApiError>),
     Portfolio(Result<Box<Portfolio>, ApiError>),
     Certificate(Result<Certificate, ApiError>),
-    /// A situação de um nome procurado.
-    Looked {
-        name: String,
-        result: Result<Availability, ApiError>,
-    },
-    Registered {
-        name: String,
-        result: Result<(), ApiError>,
-    },
     /// O Agent foi aberto, ou por que não foi.
     Started(Result<Started, String>),
     /// Fim de um ajuste deste computador.
@@ -262,14 +253,6 @@ impl Service {
             }
             Event::Update(UpdateStep::Finished(result))
         });
-    }
-
-    pub fn lookup(&self, name: String) {
-        self.background("busca", move |c| Event::Looked { result: c.lookup(&name), name });
-    }
-
-    pub fn register(&self, name: String) {
-        self.background("registro", move |c| Event::Registered { result: c.register(&name), name });
     }
 
     fn account(

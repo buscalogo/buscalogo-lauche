@@ -577,11 +577,6 @@ fn valid_label(label: &str) -> bool {
         && b[b.len() - 1] != b'-'
 }
 
-/// Um nome registrável, sem a terminação.
-pub fn valid_domain_label(label: &str) -> bool {
-    valid_label(label)
-}
-
 /// "www" ou "api.loja", com até três partes.
 pub fn valid_name(name: &str) -> bool {
     name.split('.').count() <= 3 && name.split('.').all(valid_label)

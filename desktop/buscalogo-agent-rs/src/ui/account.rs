@@ -242,7 +242,10 @@ impl AccountView {
     // --------------------------------------------------------------- telas
 
     fn create(&mut self, ui: &mut Ui, service: &Service) {
-        muted(ui, "Com uma conta você registra domínios .bl e .lo. Ela fica só neste computador.");
+        muted(
+            ui,
+            "Com uma conta você registra domínios .bl e .lo no site registro.bl. Ela fica só neste computador.",
+        );
         ui.add_space(6.0);
         let mut send = false;
         GroupBox::new().fill().show(ui, |ui| {
@@ -270,7 +273,7 @@ impl AccountView {
     }
 
     fn sign_in(&mut self, ui: &mut Ui, service: &Service) {
-        muted(ui, "Entre para registrar e administrar seus domínios.");
+        muted(ui, "Entre para ver seus domínios aqui e cuidar deles no site registro.bl.");
         ui.add_space(6.0);
         let mut send = false;
         GroupBox::new().fill().show(ui, |ui| {

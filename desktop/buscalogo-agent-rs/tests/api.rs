@@ -7,7 +7,7 @@ use std::net::TcpListener;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
-use buscalogo_agent_ui::api::models::{Availability, KeyState};
+use buscalogo_agent_ui::api::models::KeyState;
 use buscalogo_agent_ui::api::{ApiError, Client};
 use buscalogo_agent_ui::domains::Choice;
 use buscalogo_agent_ui::secret::{Backup, Saved};
@@ -56,7 +56,7 @@ fn agent_desligado_e_um_estado_proprio() {
     let url = desligado();
     let c = Client::new(url.clone());
     assert_eq!(c.status().unwrap_err(), ApiError::Offline);
-    assert_eq!(c.register("loja.bl").unwrap_err(), ApiError::Offline);
+    assert_eq!(c.domains().unwrap_err(), ApiError::Offline);
     let (servico, rx) = servico(&url);
     servico.overview();
     assert!(matches!(espera(&rx), Event::Overview(Err(ApiError::Offline))));
@@ -78,8 +78,8 @@ fn erros_viram_frases_simples() {
     assert_eq!(c.status().unwrap_err(), ApiError::Unexpected);
     falha("/api/status", 200, "{}");
     assert_eq!(c.status().unwrap_err(), ApiError::Unexpected);
-    falha("/api/dominios", 503, r#"{"error":"o registro de domínios ainda não foi aberto"}"#);
-    assert_eq!(c.lookup("a.bl").unwrap_err().to_string(), "O registro de domínios ainda não foi aberto.");
+    falha("/api/registry", 503, r#"{"error":"o registro de domínios ainda não foi aberto"}"#);
+    assert_eq!(c.domains().unwrap_err().to_string(), "O registro de domínios ainda não foi aberto.");
 }
 
 #[test]
@@ -93,34 +93,10 @@ fn uma_parte_que_falha_nao_esconde_o_inicio() {
 }
 
 #[test]
-fn consulta_e_registra_um_nome() {
-    let s = Servidor::novo();
-    let c = cliente(&s);
-    assert_eq!(c.lookup("padaria.bl"), Ok(Availability::Livre));
-    assert_eq!(c.lookup("ocupado.bl"), Ok(Availability::Registrado));
-    assert_eq!(c.lookup("banco.bl"), Ok(Availability::Reservado));
-    assert_eq!(c.lookup("ação.bl"), Ok(Availability::Invalido));
-    c.register("padaria.bl").unwrap();
-    let enviado = s.mudancas();
-    assert_eq!(enviado.len(), 1);
-    assert_eq!(enviado[0].corpo, json!({ "domain": "padaria.bl" }));
-    assert_eq!(enviado[0].cookie, format!("bl_account_session={SESSAO}"));
-    assert_eq!(c.register("ocupado.bl").unwrap_err().to_string(), "ocupado.bl já tem dono.");
-}
-
-#[test]
-fn registro_devolvido_com_outro_dono_nao_vale() {
-    let s = Servidor::novo();
-    let resposta = json!({ "ok": true, "record": { "domain": "x.bl", "owner": "TWFv" } }).to_string();
-    s.estado().falhas = vec![("/api/registry/register", 200, resposta)];
-    assert_eq!(cliente(&s).register("x.bl").unwrap_err().to_string(), "x.bl já tem dono.");
-}
-
-#[test]
 fn sem_conta_aberta_nada_e_enviado() {
     let s = Servidor::novo();
     s.estado().conta = false;
-    assert_eq!(cliente(&s).register("padaria.bl").unwrap_err(), ApiError::LoginRequired);
+    assert_eq!(cliente(&s).save_dns(&Default::default()).unwrap_err(), ApiError::LoginRequired);
     assert!(s.mudancas().is_empty());
 }
 

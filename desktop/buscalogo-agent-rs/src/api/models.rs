@@ -68,7 +68,30 @@ pub enum Https {
     Disabled,
 }
 
+/// O site registro.bl funciona neste computador?
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegistrySite {
+    Ready,
+    /// O navegador não encontra os endereços .bl.
+    NoDns,
+    /// O Agent só atende o site se a API dele não estiver aberta para a rede.
+    Refused,
+}
+
 impl Status {
+    pub fn registry_site(&self) -> RegistrySite {
+        let listen = self.config.api.listen.trim();
+        let host = listen.rsplit_once(':').map_or(listen, |(host, _)| host);
+        // A mesma regra do Agent (`apiExposed`).
+        if !listen.is_empty() && !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
+            RegistrySite::Refused
+        } else if !self.system.uses_buscalogo_dns || !self.services.coredns.running() {
+            RegistrySite::NoDns
+        } else {
+            RegistrySite::Ready
+        }
+    }
+
     /// É o BuscaLogo DNS: abre os sites da rede, sem conta e sem publicar.
     pub fn light(&self) -> bool {
         self.profile == "dns"
@@ -411,12 +434,6 @@ pub(super) struct RegistryList {
     pub domains: Vec<DomainRecord>,
 }
 
-#[derive(Deserialize)]
-pub(super) struct RegisterReply {
-    #[serde(default, deserialize_with = "nullable")]
-    pub record: DomainRecord,
-}
-
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Certificate {
@@ -496,19 +513,4 @@ impl Certificate {
         };
         self.leaf_ca_signed && self.leaf_dns.iter().any(covers)
     }
-}
-
-#[derive(Deserialize)]
-pub(super) struct LookupReply {
-    pub situacao: Availability,
-}
-
-/// A situação de um nome.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum Availability {
-    Livre,
-    Registrado,
-    Reservado,
-    Invalido,
 }
