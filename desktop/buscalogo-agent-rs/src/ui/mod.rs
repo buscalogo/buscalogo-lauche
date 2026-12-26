@@ -260,7 +260,7 @@ impl App {
                 let back = self.down.take().is_some();
                 self.start_error = None;
                 self.tried = true;
-                self.desktop.set_stops_agent(self.service.daemon.ours());
+                self.desktop.set_stops_agent(Some(self.service.daemon.ours()));
                 let changed = signed_in.is_some_and(|s| self.domains.outdated(s));
                 if self.section == Section::Domains && (back || changed) {
                     self.domains.reload(&self.service);
@@ -283,6 +283,9 @@ impl App {
                 let alone = matches!(self.service.daemon.kind(), Some(Kind::Program(_)));
                 if e == ApiError::Offline && alone && !std::mem::replace(&mut self.tried, true) {
                     self.start();
+                }
+                if e == ApiError::Offline && !self.starting && !self.service.daemon.ours() {
+                    self.desktop.set_stops_agent(None);
                 }
                 self.desktop.set_status(if self.settings.restarting() {
                     "Atualizando o Agent"

@@ -51,10 +51,13 @@ impl Desktop {
         self.tray.as_ref().map(Tray::events).unwrap_or_default()
     }
 
-    /// Diz o que "Sair" faz com o Agent.
-    pub fn set_stops_agent(&mut self, stops: bool) {
-        let label =
-            if stops { "Sair e parar o Agent" } else { "Sair só da janela (o Agent continua funcionando)" };
+    /// Diz o que "Sair" faz com o Agent. `None`: ele não está em execução.
+    pub fn set_stops_agent(&mut self, stops: Option<bool>) {
+        let label = match stops {
+            Some(true) => "Sair e parar o Agent",
+            Some(false) => "Sair só da janela (o Agent continua funcionando)",
+            None => "Sair",
+        };
         if let Some(tray) = &mut self.tray
             && self.quit_label != label
         {

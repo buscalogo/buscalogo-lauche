@@ -235,7 +235,7 @@ pub fn show(
                     "O Agent continua funcionando com a janela fechada. “Sair”, no ícone perto do relógio, fecha a janela e para o Agent."
                 }
                 (true, false) => {
-                    "O Agent já estava aberto antes desta janela: “Sair”, no ícone perto do relógio, fecha só a janela. Para pará-lo, use Ajustes."
+                    "Não foi esta janela que abriu o Agent: “Sair”, no ícone perto do relógio, fecha só a janela. Para pará-lo, use Ajustes."
                 }
                 (false, _) => {
                     "O Agent continua funcionando mesmo com esta janela fechada. Para pará-lo, use Ajustes."

@@ -15,7 +15,9 @@ Se ninguém atende na API, a janela abre o Agent, como a Neutralino faz:
 - No Linux, depois de uma atualização, a janela vira o programa novo: o Agent voltou
   em outra versão e o arquivo dela no disco é mais novo. O processo é o mesmo
   (`exec`), com `--retomar janela|icone[-e-agent]`, que diz se ela estava só no ícone
-  e se "Sair" ainda para o Agent. Toda versão futura tem de aceitar esse argumento.
+  e se "Sair" ainda para o Agent. Antes ela confere
+  se o arquivo é mesmo esta janela e abre (`--ajuda`); se não, a antiga volta. Toda
+  versão futura tem de aceitar os dois argumentos.
 
 ```sh
 cargo run --release                                  # usa http://127.0.0.1:9970

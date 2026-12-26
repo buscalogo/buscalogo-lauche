@@ -524,7 +524,7 @@ impl AccountView {
             hint(
                 ui,
                 "Quem tiver esse arquivo pode tomar seus domínios. Não envie a ninguém e não o deixe em \
-                 pastas compartilhadas, nem com a família ou o trabalho.",
+                 pastas compartilhadas com outras pessoas.",
             );
         });
 

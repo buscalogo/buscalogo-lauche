@@ -359,8 +359,7 @@ fn describe(setting: Setting, outcome: Outcome) -> (Tone, &'static str) {
         }
         (Setting::Autostart(false), _) => (
             Tone::Attention,
-            "O programa instalado ainda abre sozinho: esta versão do Agent não consegue desligar isso. Uma versão \
-             nova vai corrigir.",
+            "O programa instalado ainda abre sozinho: esta versão do Agent não consegue desligar isso.",
         ),
         (Setting::Stop, _) => {
             (Tone::Attention, "O Agent continua funcionando. Tente de novo ou reinicie o computador.")

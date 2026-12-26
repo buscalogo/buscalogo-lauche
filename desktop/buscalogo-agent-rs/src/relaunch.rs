@@ -85,7 +85,24 @@ impl Relaunch {
     #[cfg(unix)]
     pub fn run(&self, base: &str, resume: Resume) -> std::io::Error {
         use std::os::unix::process::CommandExt;
+        if let Err(e) = self.check() {
+            return e;
+        }
         std::process::Command::new(&self.path).args(["--api", base, RESUME, resume.argument()]).exec()
+    }
+
+    /// Depois do `exec` não há volta: antes, o programa novo tem de ser esta
+    /// janela (o pacote pode trazer a Neutralino) e abrir neste computador.
+    #[cfg(unix)]
+    fn check(&self) -> std::io::Result<()> {
+        use std::io::Error;
+        use std::process::{Command, Stdio};
+        let program = std::fs::read(&self.path)?;
+        if !program.windows(RESUME.len()).any(|w| w == RESUME.as_bytes()) {
+            return Err(Error::other("é outro programa"));
+        }
+        let status = Command::new(&self.path).arg("--ajuda").stdout(Stdio::null()).status()?;
+        if status.success() { Ok(()) } else { Err(Error::other(status.to_string())) }
     }
 }
 
