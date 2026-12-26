@@ -111,7 +111,7 @@ fn facts(o: &Overview, config: &Config) -> [Fact; 4] {
         None if o.account_stuck => (
             Tone::Attention,
             "O banco de dados não abriu".to_owned(),
-            "A conta não foi apagada. Veja o que fazer em Minha conta",
+            "Não quer dizer que a conta foi apagada. Veja o que fazer em Minha conta",
         ),
         None => (
             Tone::Quiet,

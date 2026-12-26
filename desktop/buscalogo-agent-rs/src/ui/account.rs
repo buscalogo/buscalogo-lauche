@@ -456,12 +456,11 @@ impl AccountView {
         ui.add_space(6.0);
         ui.add(Label::new("Se o reparo não resolver").font(TextRole::Headline));
         hint(ui, "Com o arquivo da cópia de segurança, dá para recuperar a conta e os domínios.");
-        let button = Button::new(RESTORE).disabled(self.repairing);
-        self.restore_button(ui, button);
+        self.restore_button(ui, Button::new(RESTORE));
     }
 
     fn restore_button(&mut self, ui: &mut Ui, button: Button) {
-        if ui.add(button.disabled(self.busy)).clicked() {
+        if ui.add(button.disabled(self.busy || self.repairing)).clicked() {
             self.forget(Some(ui.ctx()));
             self.restoring = true;
         }
