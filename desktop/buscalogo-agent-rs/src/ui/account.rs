@@ -129,10 +129,10 @@ impl AccountView {
             }
             match account {
                 None => {
-                    state(ui, Tone::Attention, "O Agent ainda não conseguiu ler a sua conta.");
+                    state(ui, Tone::Attention, "Não foi possível consultar a conta. Tentando de novo…");
                     muted(
                         ui,
-                        "Isso é comum logo depois de ligar o computador. A tela tenta de novo sozinha; não é preciso criar outra conta.",
+                        "Isso não quer dizer que a conta foi apagada: logo depois de ligar o computador, o Agent leva alguns segundos para encontrá-la.",
                     );
                 }
                 Some(a) if a.account_disabled => {

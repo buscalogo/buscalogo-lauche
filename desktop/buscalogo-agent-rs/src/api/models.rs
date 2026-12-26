@@ -197,26 +197,55 @@ pub struct MeshPeer {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct Account {
-    /// Obrigatório: sem ele não dá para dizer que não há conta.
     pub has_account: bool,
-    #[serde(default)]
     pub logged_in: bool,
     /// O cliente leve não tem conta.
-    #[serde(default)]
     pub account_disabled: bool,
-    #[serde(default, rename = "chave", deserialize_with = "key_state")]
+    #[serde(rename = "chave", deserialize_with = "key_state")]
     pub key: KeyState,
-    #[serde(default, deserialize_with = "nullable")]
+    #[serde(deserialize_with = "nullable")]
     pub user: User,
     /// "file" ou "couchdb"; vazio quando o Agent não conta.
-    #[serde(default)]
     pub storage: String,
+}
+
+/// O que o Agent disse da conta, antes de decidir se dá para acreditar.
+#[derive(Deserialize)]
+pub(super) struct AccountAnswer {
+    #[serde(flatten)]
+    account: Account,
+    /// Falta quando o Agent, a partir da 0.1.35, não sabe se há conta.
+    #[serde(default, rename = "has_account")]
+    known: Option<bool>,
+    #[serde(default, rename = "conta_indisponivel")]
+    unavailable: bool,
     #[serde(default)]
-    pub login_required: bool,
-    /// Por que o Agent não leu a conta.
+    error: String,
     #[serde(default)]
-    pub error: String,
+    login_required: bool,
+    /// Falso, sem conta nem `chave`: há uma chave, mas esta janela não foi
+    /// reconhecida e o Agent não detalha.
+    #[serde(default)]
+    setup_required: Option<bool>,
+}
+
+impl AccountAnswer {
+    /// `None`: o Agent não conseguiu consultar a conta.
+    pub fn account(self) -> Option<Account> {
+        let known = self.known?;
+        if self.unavailable || !self.error.is_empty() {
+            return None;
+        }
+        let mut account = self.account;
+        // Quem pede para entrar tem uma conta.
+        account.has_account = known || self.login_required || account.logged_in;
+        if !account.found() && self.setup_required == Some(false) {
+            account.key = KeyState::Unregistered;
+        }
+        Some(account)
+    }
 }
 
 impl Account {
@@ -225,19 +254,10 @@ impl Account {
         self.has_account || self.logged_in || self.account_disabled || self.key == KeyState::Unregistered
     }
 
-    pub(super) fn failed(&self) -> bool {
-        !self.error.is_empty()
-    }
-
-    /// Com o banco de dados fora do ar, o Agent responde que não há conta.
+    /// Com o banco de dados fora do ar, o Agent até a 0.1.34 responde que não
+    /// há conta.
     pub(super) fn in_database(&self) -> bool {
         self.storage != "file"
-    }
-
-    /// Quem pede para entrar tem uma conta.
-    pub(super) fn settled(mut self) -> Self {
-        self.has_account |= self.login_required;
-        self
     }
 }
 

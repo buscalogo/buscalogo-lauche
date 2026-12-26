@@ -16,9 +16,9 @@ use ureq::http::{Response, Uri};
 use zeroize::Zeroizing;
 
 use models::{
-    Account, AccountReply, AutostartReply, Availability, Certificate, DatabaseReply, DnsReply, DomainRecord,
-    KeyState, LookupReply, Mesh, MeshReply, RegisterReply, RegistryList, SiteEntry, SiteList, Status,
-    TrustReply, Update,
+    Account, AccountAnswer, AccountReply, AutostartReply, Availability, Certificate, DatabaseReply, DnsReply,
+    DomainRecord, KeyState, LookupReply, Mesh, MeshReply, RegisterReply, RegistryList, SiteEntry, SiteList,
+    Status, TrustReply, Update,
 };
 
 /// Consultas respondidas pelo próprio computador.
@@ -73,7 +73,7 @@ impl fmt::Display for ApiError {
             }
             Self::LoginRequired => "Entre em Minha conta e tente de novo.",
             Self::AccountUnread => {
-                "O Agent ainda não conseguiu ler a conta deste computador. Espere um pouco e tente de novo."
+                "Não foi possível consultar a conta. Espere um pouco e tente de novo."
             }
             Self::Changed => "Este domínio mudou em outro lugar. Confira e salve de novo.",
             Self::KeyLost(KeyState::Damaged) => {
@@ -371,10 +371,7 @@ impl Client {
             .filter_map(|v| v.split(';').next()?.trim().strip_prefix(SESSION_COOKIE)?.strip_prefix('='))
             .find(|v| !v.is_empty())
             .map(|v| Session(v.to_owned()));
-        let account = Self::read::<Account>(response)?.settled();
-        if account.failed() {
-            return Err(ApiError::AccountUnread);
-        }
+        let account = Self::read::<AccountAnswer>(response)?.account().ok_or(ApiError::AccountUnread)?;
         Ok(Identity { account, session })
     }
 

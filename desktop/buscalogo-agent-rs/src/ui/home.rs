@@ -110,8 +110,8 @@ fn facts(o: &Overview, config: &Config) -> [Fact; 4] {
     let (tone, value, detail) = match &o.account {
         None => (
             Tone::Quiet,
-            "Ainda não foi lida".to_owned(),
-            "O Agent ainda não conseguiu ler a conta. A tela tenta de novo sozinha",
+            "Tentando de novo…".to_owned(),
+            "Não foi possível consultar a conta. Isso não quer dizer que ela foi apagada",
         ),
         Some(a) if a.account_disabled => {
             (Tone::Quiet, "Não é necessária".to_owned(), "O BuscaLogo DNS funciona sem conta")

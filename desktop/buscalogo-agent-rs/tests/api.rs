@@ -484,10 +484,12 @@ fn sem_conta_so_quando_o_agent_tem_certeza() {
     for corpo in [
         r#"{"ok":true}"#,
         r#"{"ok":true,"has_account":null}"#,
+        r#"{"ok":true,"logged_in":false,"setup_required":false,"conta_indisponivel":true,"error":"x"}"#,
+        r#"{"ok":true,"has_account":false,"conta_indisponivel":true}"#,
         r#"{"ok":true,"has_account":false,"logged_in":false,"locked":true,"error":"serviço de conta indisponível"}"#,
     ] {
         s.estado().falhas = vec![("/api/account/me", 200, corpo.to_owned())];
-        assert!(c.account().is_err(), "{corpo}");
+        assert_eq!(c.account().unwrap_err(), ApiError::AccountUnread, "{corpo}");
     }
     s.estado().falhas = vec![("/api/account/me", 503, r#"{"error":"iniciando"}"#.to_owned())];
     assert!(c.account().is_err());

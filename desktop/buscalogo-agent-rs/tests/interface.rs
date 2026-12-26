@@ -812,20 +812,29 @@ fn aviso_de_sucesso_some_se_a_chave_se_perder() {
 /// responde que não há conta.
 #[test]
 fn conta_ainda_nao_lida_nunca_oferece_criar_outra() {
+    // Primeiro como na 0.1.34, que diz não haver conta; depois como na 0.1.35.
+    for sabe_que_nao_sabe in [false, true] {
+        conta_que_demora(sabe_que_nao_sabe);
+    }
+}
+
+fn conta_que_demora(sabe_que_nao_sabe: bool) {
     let s = Servidor::novo();
+    s.estado().sabe_que_nao_sabe = sabe_que_nao_sabe;
+    s.estado().conta = false;
     s.estado().banco = false;
     let mut t = Tela::nova(&s.url);
-    t.espera("Ainda não foi lida");
+    t.espera("Não foi possível consultar a conta");
     assert!(!t.tem("Criar minha conta") && !t.tem("Nenhuma conta"));
     t.clica("Minha conta");
-    t.espera("não conseguiu ler a sua conta");
+    t.espera("não quer dizer que a conta foi apagada");
     assert!(!t.tem("Criar conta") && !t.tem("Entrar"));
     t.clica("Meus domínios");
-    t.espera("ainda não conseguiu ler a conta");
+    t.espera("Não foi possível consultar a conta");
     s.estado().banco = true;
-    t.espera("Você ainda não tem domínios");
+    t.espera("Entre na sua conta");
     t.clica("Minha conta");
-    t.espera("Sair da conta");
+    t.espera("Entrar na conta");
 }
 
 #[test]
@@ -848,4 +857,22 @@ fn verificacao_que_falhou_nao_vira_versao_mais_recente() {
     let mut t = Tela::nova(&s.url);
     t.espera("A última verificação de atualizações falhou");
     assert!(!t.tem("Você está na versão mais recente"));
+}
+
+/// Na 0.1.35, `sem_cadastro` vem com `setup_required: false`; para quem o Agent
+/// não reconhece, nem a `chave` vem.
+#[test]
+fn chave_sem_cadastro_nao_depende_de_setup_required() {
+    for (novo, estranho) in [(false, false), (true, false), (true, true)] {
+        let s = Servidor::novo();
+        {
+            let mut e = s.estado();
+            (e.conta, e.cadastro, e.chave) = (false, None, Some("sem_cadastro"));
+            (e.sabe_que_nao_sabe, e.estranho) = (novo, estranho);
+        }
+        let mut t = Tela::nova(&s.url);
+        t.clica("Minha conta");
+        t.espera("Há uma chave sem conta neste computador");
+        assert!(!t.tem("Criar minha conta"));
+    }
 }

@@ -39,6 +39,9 @@ pub struct Estado {
     pub guarda: Option<&'static str>,
     /// Fora do ar, o Agent não encontra a conta e responde que não há nenhuma.
     pub banco: bool,
+    /// A partir da 0.1.35 o Agent diz quando não conseguiu consultar a conta, e
+    /// `setup_required` fica falso se houver uma chave.
+    pub sabe_que_nao_sabe: bool,
     /// O Agent não reconhece esta janela como o painel deste computador.
     pub estranho: bool,
     pub cliente_leve: bool,
@@ -108,6 +111,7 @@ impl Servidor {
             chave: Some("ok"),
             guarda: Some("couchdb"),
             banco: true,
+            sabe_que_nao_sabe: false,
             estranho: false,
             cliente_leve: false,
             atualizacao: false,
@@ -242,11 +246,19 @@ fn erro(codigo: u16, texto: &str) -> (u16, Value) {
 }
 
 fn conta(e: &Estado) -> Value {
+    if e.sabe_que_nao_sabe && !e.banco && e.guarda != Some("file") && !e.conta {
+        return json!({
+            "ok": true, "logged_in": false, "setup_required": false, "login_required": false, "locked": true,
+            "conta_indisponivel": true, "error": "o banco de dados da conta ainda não respondeu",
+            "server_id": "x", "storage": "couchdb",
+        });
+    }
     let tem = e.cadastro.is_some() && (e.banco || e.guarda == Some("file"));
     if !tem || e.estranho {
         let mut me = json!({
             "ok": true, "has_account": tem, "logged_in": false,
-            "setup_required": !tem, "login_required": tem, "locked": true,
+            "setup_required": !tem && !(e.sabe_que_nao_sabe && e.chave == Some("sem_cadastro")),
+            "login_required": tem, "locked": true,
         });
         if let Some(guarda) = e.guarda.filter(|_| !e.estranho) {
             me["storage"] = json!(guarda);
