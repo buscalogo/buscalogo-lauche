@@ -73,6 +73,16 @@ type userDoc struct {
 	PublicKey    string `json:"public_key"`
 	CreatedAt    string `json:"created_at"`
 	UpdatedAt    string `json:"updated_at"`
+
+	// doArquivo: o banco respondeu, mas a cópia em arquivo é mais nova, ou só ela existe.
+	doArquivo bool
+}
+
+// maisNovo compara a data da última mudança; uma data que não se lê é a mais antiga.
+func (d *userDoc) maisNovo(que *userDoc) bool {
+	a, _ := time.Parse(time.RFC3339, d.UpdatedAt)
+	b, _ := time.Parse(time.RFC3339, que.UpdatedAt)
+	return a.After(b)
 }
 
 type serverConfigDoc struct {
@@ -287,7 +297,7 @@ func (s *Service) temConta() (bool, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false, fmt.Errorf("conferir se já existe uma conta: %w", err)
 	}
-	return s.HasAccount(), nil
+	return s.TemCadastro()
 }
 
 // trocaChave é variável só para o teste simular uma falha do disco.
@@ -394,19 +404,14 @@ func (s *Service) situacaoDaChave() string {
 	return "ok"
 }
 
-// chaveSemCadastro diz se há um arquivo de chave, bom ou não, e nenhum cadastro. Nesse estado
-// Register recusa sem a confirmação, embora HasAccount seja falso. Com o CouchDB fora do ar não dá
-// para saber: o cadastro pode estar lá.
-func (s *Service) chaveSemCadastro() bool {
+// temArquivoDeChave diz se há um arquivo de chave, bom ou não. Na dúvida, há.
+func temArquivoDeChave() bool {
 	path, err := keyPath()
 	if err != nil {
-		return false
+		return true
 	}
-	if _, err := os.Lstat(path); err != nil {
-		return false
-	}
-	docs, err := s.cadastros()
-	return err == nil && len(docs) == 0
+	_, err = os.Lstat(path)
+	return !errors.Is(err, os.ErrNotExist)
 }
 
 func readPrivateKey() (ed25519.PrivateKey, error) {
@@ -446,7 +451,47 @@ func (s *Service) cadastros() ([]*userDoc, error) {
 		}
 		out = append(out, &doc)
 	}
-	return out, nil
+	return comAsCopias(out), nil
+}
+
+// comAsCopias junta aos cadastros do banco os que estão em arquivo: sem o banco, a conta é
+// restaurada e gravada só ali. Quando as duas cópias discordam, vale a mais nova; no empate, o banco.
+func comAsCopias(docs []*userDoc) []*userDoc {
+	copias, _ := loadUserFiles()
+	for _, c := range copias {
+		c.doArquivo = true
+		i := slices.IndexFunc(docs, func(d *userDoc) bool { return d.UserID == c.UserID })
+		if i < 0 {
+			docs = append(docs, c)
+		} else if c.maisNovo(docs[i]) {
+			docs[i] = c
+		}
+	}
+	return docs
+}
+
+// igualaCopias acerta a cópia que falta ou ficou para trás, no arquivo ou no banco. Quem chama já
+// conferiu que o cadastro é da chave deste computador. Uma falha não impede de entrar: fica para a próxima.
+func (s *Service) igualaCopias(doc *userDoc) {
+	if !s.useCouch() || !s.trocaMu.TryLock() {
+		return // uma troca em andamento já grava as duas
+	}
+	defer s.trocaMu.Unlock()
+	if doc.doArquivo {
+		doc.Rev = s.userRev(doc.ID)
+		raw, _ := json.Marshal(doc)
+		_ = s.cdb.EnsureDB(usersDB)
+		if err := s.cdb.PutDoc(usersDB, doc.ID, raw); err != nil && s.buf != nil {
+			s.buf.Warnf("account", "levar o cadastro ao banco: %v", err)
+		}
+		return
+	}
+	if copia, err := loadUserFile(doc.UserID); err == nil && copia != nil && !doc.maisNovo(copia) {
+		return
+	}
+	if err := saveUserFile(doc); err != nil && s.buf != nil {
+		s.buf.Warnf("account", "copiar o cadastro em arquivo: %v", err)
+	}
 }
 
 // findByUsername devolve os cadastros com esse nome. Pode haver mais de um: criar uma conta e
@@ -468,7 +513,12 @@ func (s *Service) findByID(userID string) (*userDoc, error) {
 	body, rev, err := s.cdb.GetDoc(usersDB, "user_"+userID)
 	if err != nil {
 		if strings.Contains(err.Error(), "not found") {
-			return nil, nil
+			// Só a cópia em arquivo tem o cadastro, ou ninguém tem.
+			doc, err := loadUserFile(userID)
+			if doc != nil {
+				doc.doArquivo = true
+			}
+			return doc, err
 		}
 		if doc, err2 := loadUserFile(userID); err2 == nil && doc != nil {
 			return doc, nil
@@ -486,6 +536,10 @@ func (s *Service) findByID(userID string) (*userDoc, error) {
 	doc.Rev = rev
 	if doc.UserID == "" {
 		doc.UserID = userID
+	}
+	if copia, err := loadUserFile(userID); err == nil && copia != nil && copia.maisNovo(&doc) {
+		copia.doArquivo = true
+		return copia, nil
 	}
 	return &doc, nil
 }
@@ -644,6 +698,7 @@ func (s *Service) RestoreSession() {
 	if doc.PublicKey == "" {
 		doc.PublicKey = want
 	}
+	s.igualaCopias(doc)
 	user := publicFromDoc(doc)
 	s.mu.Lock()
 	s.sessionTok = sf.Token
@@ -859,6 +914,7 @@ func (s *Service) Login(username, password string) (*PublicUser, string, error) 
 		doc.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 		_ = s.putUser(doc)
 	}
+	s.igualaCopias(doc)
 
 	user := publicFromDoc(doc)
 	token, err := s.setSession(user, priv)
@@ -873,59 +929,67 @@ func (s *Service) Logout() {
 	s.clearSession()
 }
 
-// HasAccount indica se já existe pelo menos um usuário cadastrado.
-func (s *Service) HasAccount() bool {
+// ErrContaIndisponivel: o banco de dados não respondeu, e por isso não se sabe se há uma conta.
+var ErrContaIndisponivel = errors.New("o banco de dados da conta ainda não respondeu")
+
+// TemCadastro diz se já existe pelo menos um usuário cadastrado. O erro quer dizer "não se sabe":
+// na partida o CouchDB demora a responder, e isso não é falta de conta.
+func (s *Service) TemCadastro() (bool, error) {
 	if s == nil {
-		return false
+		return false, ErrContaIndisponivel
 	}
 	if hasUserFile() {
-		return true
+		return true, nil
 	}
-	if !s.useCouch() {
-		return false
+	if s.useCouch() {
+		_ = s.cdb.EnsureDB(usersDB)
 	}
-	_ = s.cdb.EnsureDB(usersDB)
-	rows, err := s.cdb.ListDocsPaged(usersDB, "user_", "user_\ufff0", 20, 0)
+	docs, err := s.cadastros()
 	if err != nil {
-		return false
+		return false, ErrContaIndisponivel
 	}
-	for _, row := range rows {
-		var doc userDoc
-		if json.Unmarshal(row.Doc, &doc) != nil {
-			continue
-		}
-		if doc.DocType == "user" && doc.UserID != "" {
-			return true
-		}
+	return len(docs) > 0, nil
+}
+
+// Situacao devolve o que se pode dizer da conta deste computador a quem ainda não entrou.
+// setup_required só vem verdadeiro quando é certo que não há conta nem chave. Sem o banco de dados,
+// has_account não vem, e conta_indisponivel diz que é preciso perguntar de novo.
+func (s *Service) Situacao() map[string]any {
+	out := map[string]any{"logged_in": false, "setup_required": false, "login_required": false, "locked": true}
+	tem, err := s.TemCadastro()
+	if err != nil {
+		out["conta_indisponivel"] = true
+		out["error"] = ErrContaIndisponivel.Error()
+		return out
 	}
-	return false
+	out["has_account"] = tem
+	out["login_required"] = tem
+	out["setup_required"] = !tem && !temArquivoDeChave()
+	return out
 }
 
 // Me devolve status da conta + serverId.
 func (s *Service) Me() map[string]any {
 	s.RestoreSession()
 	serverID, _ := s.EnsureServerID()
-	has := s.HasAccount()
-	loggedIn := s.Current() != nil
-	out := map[string]any{
-		"server_id":      serverID,
-		"has_account":    has,
-		"logged_in":      loggedIn,
-		"setup_required": !has,
-		"login_required": has && !loggedIn,
-		"locked":         !loggedIn,
-		"storage":        s.StorageBackend(),
-	}
-	if loggedIn {
-		out["chave"] = "ok"
-	} else if has {
-		out["chave"] = s.situacaoDaChave()
-	} else if s.chaveSemCadastro() {
-		out["chave"] = "sem_cadastro"
-	}
+	out := s.Situacao()
+	out["server_id"] = serverID
+	out["storage"] = s.StorageBackend()
 	if u := s.Current(); u != nil {
+		// Quem está dentro tem conta, mesmo que o banco tenha parado depois.
+		delete(out, "conta_indisponivel")
+		delete(out, "error")
+		out["has_account"], out["logged_in"] = true, true
+		out["setup_required"], out["login_required"], out["locked"] = false, false, false
+		out["chave"] = "ok"
 		out["user"] = u
 		out["signing"] = true
+		return out
+	}
+	if tem, sabe := out["has_account"].(bool); tem {
+		out["chave"] = s.situacaoDaChave()
+	} else if sabe && out["setup_required"] == false {
+		out["chave"] = "sem_cadastro" // há um arquivo de chave e nenhum cadastro
 	}
 	return out
 }

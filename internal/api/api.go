@@ -210,6 +210,10 @@ func (s *Server) mutationPublicPath(path string) bool {
 	}
 }
 
+// reparoPath é a saída de quem não consegue entrar porque o banco não abre: no painel deste
+// computador, dispensa a sessão.
+const reparoPath = "/api/couchdb/repair"
+
 // mutationAuth exige Bearer (api.token) ou sessão de conta para mutações
 // quando a API está exposta fora de loopback.
 func (s *Server) mutationAuth(next http.Handler) http.Handler {
@@ -223,7 +227,7 @@ func (s *Server) mutationAuth(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if s.mutationPublicPath(r.URL.Path) {
+		if s.mutationPublicPath(r.URL.Path) || r.URL.Path == reparoPath && s.fromPanel(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -997,13 +1001,13 @@ func (s *Server) handleAccountMe(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.account == nil {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":             true,
-			"logged_in":      false,
-			"has_account":    false,
-			"setup_required": true,
-			"login_required": false,
-			"locked":         true,
-			"error":          "serviço de conta indisponível",
+			"ok":                 true,
+			"logged_in":          false,
+			"setup_required":     false, // não se sabe se há conta: has_account não vem
+			"login_required":     false,
+			"locked":             true,
+			"conta_indisponivel": true,
+			"error":              "serviço de conta indisponível",
 		})
 		return
 	}
@@ -1011,15 +1015,9 @@ func (s *Server) handleAccountMe(w http.ResponseWriter, r *http.Request) {
 	// Num servidor aberto à rede, quem não entrou só fica sabendo que precisa entrar: a sessão que
 	// está ativa é de outra pessoa.
 	if !s.fromPanel(r) {
-		has := s.account.HasAccount()
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":             true,
-			"logged_in":      false,
-			"has_account":    has,
-			"setup_required": !has,
-			"login_required": has,
-			"locked":         true,
-		})
+		me := s.account.Situacao()
+		me["ok"] = true
+		writeJSON(w, http.StatusOK, me)
 		return
 	}
 	// Sessão persistida conta como logada mesmo sem cookie (Neutralino perde cookie no restart).
@@ -1478,8 +1476,18 @@ func (s *Server) handleCouchRegeneratePassword(w http.ResponseWriter, r *http.Re
 	})
 }
 
+// reparaCouch é variável para o teste não parar nem subir processo nenhum.
+var reparaCouch = (*couchdb.Service).RepairAndStart
+
 func (s *Server) handleCouchRepair(w http.ResponseWriter, r *http.Request) {
-	if err := s.couchdb.RepairAndStart(); err != nil {
+	if s.couchdb == nil {
+		writeErr(w, http.StatusServiceUnavailable, "banco de dados indisponível")
+		return
+	}
+	if err := reparaCouch(s.couchdb); errors.Is(err, couchdb.ErrReparando) {
+		writeErr(w, http.StatusConflict, "%v", err)
+		return
+	} else if err != nil {
 		writeErr(w, http.StatusInternalServerError, "%v", err)
 		return
 	}
@@ -1932,7 +1940,7 @@ func (s *Server) handleAutostartEnable(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "ativar autostart: %v", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": autostart.IsEnabled()})
 }
 
 func (s *Server) handleAutostartDisable(w http.ResponseWriter, r *http.Request) {
@@ -1940,7 +1948,7 @@ func (s *Server) handleAutostartDisable(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusInternalServerError, "desativar autostart: %v", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": false})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": autostart.IsEnabled()})
 }
 
 func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {

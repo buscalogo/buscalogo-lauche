@@ -29,6 +29,8 @@ type Service struct {
 	buf  *logx.Buffer
 	proc *process.Managed
 
+	reparoMu sync.Mutex
+
 	dbInfoMu    sync.Mutex
 	dbInfoCache map[string]DbInfo
 	dbInfoAt    time.Time

@@ -1011,6 +1011,8 @@ function setSetupGate(locked, mode) {
   gate.setAttribute("aria-hidden", locked ? "false" : "true");
   const reg = $("#setup-panel-register");
   const login = $("#setup-panel-login");
+  const wait = $("#setup-panel-wait");
+  if (wait) wait.style.display = locked && mode === "wait" ? "block" : "none";
   if (reg) reg.style.display = locked && mode === "register" ? "block" : "none";
   if (login) login.style.display = locked && mode === "login" ? "block" : "none";
 }
@@ -1354,8 +1356,62 @@ function applyDNSProfile() {
   refreshCAStatus();
 }
 
-function applyAccountMe(d) {
-  d = d || {};
+// A resposta diz mesmo se há conta? Só vale como "não há" quando o Agent afirma isso; uma falha
+// nunca pode virar convite para criar outra conta.
+function accountIsKnown(d) {
+  if (!d || typeof d !== "object" || d.conta_indisponivel === true) return false;
+  if (d.profile === "dns" || d.account_disabled === true || d.logged_in === true || d.has_account === true) return true;
+  return d.has_account === false && typeof d.setup_required === "boolean";
+}
+
+const ACCOUNT_STARTING = 60000; // até aqui, a demora é o normal de uma partida
+let accountRetry = 0;
+let accountSeq = 0, accountApplied = 0; // ordem dos pedidos: uma resposta atrasada não vale mais
+let accountLast = null; // última resposta aplicada; null enquanto não se sabe da conta
+let accountAnswered = false; // já houve uma resposta que diz se há conta
+let accountSeen = false; // esta página já viu a conta deste computador
+let waitSince = 0, unavailableSince = 0;
+
+function showAccountWait(d) {
+  if (dnsProfileApplied) return; // o cliente só-DNS não tem conta
+  const now = Date.now();
+  waitSince ||= now;
+  const why = d?.conta_indisponivel === true && d.error ? String(d.error) : "";
+  if (why) unavailableSince ||= now;
+  let text = "O BuscaLogo não está respondendo";
+  if (!accountSeen && now - waitSince < ACCOUNT_STARTING) text = "O BuscaLogo ainda está iniciando";
+  else if (why) text = why[0].toUpperCase() + why.slice(1);
+  else if (accountSeen) text = "Não foi possível consultar a conta";
+  const msg = $("#setup-wait-msg");
+  if (msg) msg.textContent = `${text}. Tentando de novo…`;
+  const calm = $("#setup-wait-calm");
+  if (calm) calm.style.display = accountSeen ? "block" : "none";
+  // O banco pode não abrir nunca: restaurar o backup e reparar funcionam sem ele. Criar conta, não.
+  const exit = $("#setup-wait-exit");
+  if (exit) exit.style.display = unavailableSince && now - unavailableSince >= ACCOUNT_STARTING ? "block" : "none";
+  setSetupGate(true, "wait");
+}
+
+function waitForAccount(d) {
+  clearTimeout(accountRetry);
+  accountRetry = setTimeout(refreshAccountInfo, 2000);
+  showAccountWait(d);
+}
+
+// seq é a ordem do pedido que trouxe a resposta; entrar, criar e restaurar contam como a mais nova.
+function applyAccountMe(d, seq = ++accountSeq) {
+  if (seq < accountApplied) return;
+  accountApplied = seq;
+  if (!accountIsKnown(d)) {
+    accountLast = null;
+    waitForAccount(d);
+    return;
+  }
+  accountLast = d;
+  accountAnswered = true;
+  accountSeen = d.logged_in === true || d.has_account === true;
+  waitSince = unavailableSince = 0;
+  clearTimeout(accountRetry);
   if (d.profile === "dns" || d.account_disabled === true) {
     applyDNSProfile();
     setSetupGate(false, "");
@@ -1366,7 +1422,7 @@ function applyAccountMe(d) {
   // Pela rede, antes de entrar, a situação da chave não vem: fica a última conhecida.
   if (loggedIn) setKeyState("ok");
   else if (d.chave) setKeyState(d.chave);
-  else if (!hasAccount) setKeyState("");
+  else if (!hasAccount) setKeyState(d.setup_required ? "" : "sem_cadastro");
   if (!hasAccount) {
     setSetupGate(true, "register");
   } else if (!loggedIn) {
@@ -1396,25 +1452,28 @@ function applyAccountMe(d) {
   }
 }
 
+// Devolve a resposta do Agent, ou null quando não deu para saber da conta (e aí tenta de novo sozinho).
 async function refreshAccountInfo() {
+  const seq = ++accountSeq;
+  // Na abertura, um pedido que não volta deixaria a página em branco.
+  const slow = accountAnswered ? 0 : setTimeout(() => { if (!accountAnswered && !waitSince) showAccountWait(null); }, 3000);
+  let d = null;
   try {
     const r = await fetch("/api/account/me", { credentials: "same-origin" });
-    const d = await r.json();
-    applyAccountMe(d);
-    return d;
-  } catch {
-    // Sem CouchDB ainda: mantém gate até conseguir consultar
-    applyAccountMe({ logged_in: false, has_account: false, setup_required: true });
-    return null;
-  }
+    if (r.ok) d = await r.json();
+  } catch {} // Agent parado ou reiniciando, ou resposta que não é JSON
+  clearTimeout(slow);
+  applyAccountMe(d, seq);
+  return accountLast;
 }
 
 async function bootAccountGate() {
   let d = await refreshAccountInfo();
-  // Restart: CouchDB/sessão podem demorar — retenta enquanto gate pede login.
-  for (let i = 0; i < 12; i++) {
-    if (d && d.logged_in === true) return d;
-    if (d && d.has_account === false) return d; // cadastro real
+  // Restart: CouchDB/sessão podem demorar. Sem resposta, espera o quanto for preciso; com conta e
+  // sem sessão, pergunta por mais alguns segundos.
+  for (let i = 0; i < 12; ) {
+    if (d && (d.logged_in === true || d.has_account === false)) return d;
+    if (d) i++;
     await new Promise(r => setTimeout(r, 1000));
     d = await refreshAccountInfo();
   }
@@ -1471,6 +1530,11 @@ function setKeyState(state) {
   if (box) box.style.display = lost ? "block" : "none";
   const orphan = $("#setup-orphan-key");
   if (orphan) orphan.style.display = state === "sem_cadastro" ? "block" : "none";
+  // Com a chave de uma conta aqui, não é o primeiro uso: a tela oferece o backup.
+  const title = $("#setup-title");
+  if (title) title.textContent = state === "sem_cadastro" ? "Restaure sua conta" : "Crie sua conta";
+  const intro = $("#setup-intro");
+  if (intro) intro.style.display = state === "sem_cadastro" ? "none" : "";
   if (lost && !wasLost) openBackupForm("#gate-import-file");
   if (!lost && wasLost) {
     for (const id of ["#gate-new-password", "#gate-new-password-confirm"]) if ($(id)) $(id).value = "";
@@ -1616,11 +1680,12 @@ async function gateLogin() {
   }
 }
 
-async function gateImport() {
-  const file = $("#gate-import-file")?.files?.[0];
-  const password = $("#gate-import-password")?.value || "";
-  if (!file) { showGateLoginMsg("Selecione o arquivo de backup", true); return; }
-  showGateLoginMsg("");
+// Restaura o backup escolhido nos campos `${form}-file` e `${form}-password`.
+async function importBackupFrom(form, showMsg) {
+  const file = $(`${form}-file`)?.files?.[0];
+  const password = $(`${form}-password`)?.value || "";
+  if (!file) { showMsg("Selecione o arquivo de backup", true); return; }
+  showMsg("");
   try {
     const text = await file.text();
     const backup = JSON.parse(text);
@@ -1632,11 +1697,44 @@ async function gateImport() {
     });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || "falha na importação");
-    applyAccountMe(d.me || { logged_in: true, user: d.user, signing: true, has_account: true });
+    applyAccountMe(d.me || { logged_in: true, user: d.user, signing: true, has_account: true, setup_required: false });
     toast("Conta recuperada — sistema liberado");
   } catch (e) {
-    showGateLoginMsg(String(e.message || e), true);
+    showMsg(String(e.message || e), true);
   }
+}
+
+const gateImport = () => importBackupFrom("#gate-import", showGateLoginMsg);
+const setupImport = () => importBackupFrom("#setup-import", showSetupMsg);
+const waitImport = () => importBackupFrom("#wait-import", showWaitMsg);
+
+function showWaitMsg(msg, isErr) {
+  const el = $("#setup-wait-result");
+  if (!el) return;
+  el.style.display = msg ? "block" : "none";
+  el.textContent = msg || "";
+  el.style.color = isErr ? "var(--red)" : "";
+}
+
+async function repairDatabase() {
+  const btn = $("#wait-repair");
+  btn.disabled = true;
+  showWaitMsg("Reparando o banco de dados. Pode levar até dois minutos…");
+  try {
+    const r = await fetch("/api/couchdb/repair", { method: "POST", credentials: "same-origin" });
+    const d = await r.json();
+    if (r.status === 409) { // o reparo automático chegou antes
+      showWaitMsg("O banco de dados já está sendo reparado. Aguarde um pouco.");
+    } else if (!r.ok) {
+      throw new Error(d.error || "falha no reparo");
+    } else {
+      showWaitMsg("Banco de dados reparado.");
+    }
+  } catch (e) {
+    showWaitMsg(`O reparo não funcionou: ${e.message || e}`, true);
+  }
+  btn.disabled = false;
+  refreshAccountInfo();
 }
 
 function saveTextViaShell(filename, content) {
@@ -1728,29 +1826,6 @@ async function accountImport() {
   } catch (e) {
     showAccountMsg(String(e.message || e), true);
     toast("Erro: " + (e.message || e), 4000);
-  }
-}
-
-async function setupImport() {
-  const file = $("#setup-import-file")?.files?.[0];
-  const password = $("#setup-import-password")?.value || "";
-  if (!file) { showSetupMsg("Selecione o arquivo de backup", true); return; }
-  showSetupMsg("");
-  try {
-    const text = await file.text();
-    const backup = JSON.parse(text);
-    const r = await fetch("/api/account/import", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ backup, password }),
-    });
-    const d = await r.json();
-    if (!r.ok) throw new Error(d.error || "falha na importação");
-    applyAccountMe(d.me || { logged_in: true, user: d.user, signing: true, has_account: true, setup_required: false });
-    toast("Conta recuperada — sistema liberado");
-  } catch (e) {
-    showSetupMsg(String(e.message || e), true);
   }
 }
 
@@ -2728,6 +2803,8 @@ document.addEventListener("click", (ev) => {
   if (ev.target.id === "setup-import") setupImport();
   if (ev.target.id === "gate-login") gateLogin();
   if (ev.target.id === "gate-import") gateImport();
+  if (ev.target.id === "wait-import") waitImport();
+  if (ev.target.id === "wait-repair") repairDatabase();
   if (ev.target.id === "gate-new-account") gateNewAccount();
   if (ev.target.id === "ext-launch-chrome") launchExtension("chrome");
   if (ev.target.id === "ext-launch-firefox") launchExtension("firefox");

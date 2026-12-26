@@ -125,7 +125,7 @@ func (s *Server) profileGate(next http.Handler) http.Handler {
 // secretPath lista as rotas que entregam chaves, senhas ou registros internos.
 func secretPath(path string) bool {
 	switch path {
-	case "/api/yggdrasil/identity", "/api/account/export", "/api/account/import", "/api/config", "/api/p2p/config", "/api/scraper/config", "/api/couchdb/regenerate-password":
+	case "/api/yggdrasil/identity", "/api/account/export", "/api/account/import", "/api/config", "/api/p2p/config", "/api/scraper/config", "/api/couchdb/regenerate-password", reparoPath:
 		return true
 	}
 	return strings.HasPrefix(path, "/api/logs/")

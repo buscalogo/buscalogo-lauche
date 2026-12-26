@@ -493,7 +493,7 @@ func TestChaveSemNenhumCadastro(t *testing.T) {
 		if err := os.WriteFile(chave, conteudo, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if me := s.Me(); me["chave"] != "sem_cadastro" || me["has_account"] != false || me["setup_required"] != true {
+		if me := s.Me(); me["chave"] != "sem_cadastro" || me["has_account"] != false || me["setup_required"] != false {
 			t.Errorf("%v", me)
 		}
 		if _, _, err := s.Register("akira", "secret12", false); !errors.Is(err, ErrContaExiste) {
