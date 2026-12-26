@@ -1183,11 +1183,27 @@ function domFromLink() {
   domMsg(`Para registrar ${m[1]}${m[2]}, volte ao registro.bl, permita que o navegador acesse aplicativos deste dispositivo e tente de novo.`);
 }
 
-// Dentro da janela do programa um link não abre o navegador: quem abre é a página de fora.
-document.querySelectorAll("[data-open-registry]").forEach(a => a.addEventListener("click", e => {
+// Dentro da janela Neutralino quem abre o navegador é a página de fora. A janela que ficou de uma
+// versão anterior não conhece este pedido, então só vale o que ela disser que sabe fazer.
+let shellOpensRegistry = false;
+if (window.parent !== window) {
+  window.addEventListener("message", e => {
+    if (e.source === window.parent && e.data?.type === "buscalogo-opens-registry") shellOpensRegistry = true;
+  });
+  window.parent.postMessage({ type: "buscalogo-opens-registry?" }, "*");
+}
+
+document.querySelectorAll("[data-open-registry]").forEach(a => a.addEventListener("click", async e => {
   if (window.parent === window) return;
+  if (shellOpensRegistry) {
+    e.preventDefault();
+    window.parent.postMessage({ type: "buscalogo-open-registry" }, "*");
+    return;
+  }
+  // No Windows o link abre sozinho. No Linux a janela o ignora, e quem abre é o Agent.
+  if (!navigator.userAgent.includes("Linux")) return;
   e.preventDefault();
-  window.parent.postMessage({ type: "buscalogo-open-registry" }, "*");
+  if (!await openExternal(a.href)) toast(`Abra ${a.href} no navegador.`, 8000);
 }));
 
 function initDomains() {

@@ -287,3 +287,17 @@ func TestPainelOfereceASaidaCerta(t *testing.T) {
 		t.Errorf("%v\n%s", err, out)
 	}
 }
+
+// "Abrir o registro.bl" funciona no navegador e nas janelas Neutralino, inclusive na que ficou aberta
+// de uma versão anterior e não conhece o pedido. Precisa do Node; sem ele é pulado.
+func TestPainelAbreORegistro(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("sem o Node")
+	}
+	out, err := exec.Command(node, "testdata/registro_painel.js", "../../frontend/app.js",
+		"../../desktop/buscalogo-desktop/resources/js/main.js").CombinedOutput()
+	if err != nil {
+		t.Errorf("%v\n%s", err, out)
+	}
+}

@@ -549,6 +549,10 @@ window.addEventListener("message", async (ev) => {
     await Neutralino.os.open(HOME_URL).catch(e => console.error("abrir BuscaLogo:", e));
     return;
   }
+  if (msg?.type === "buscalogo-opens-registry?") {
+    ev.source?.postMessage({ type: "buscalogo-opens-registry" }, origin);
+    return;
+  }
   if (msg?.type === "buscalogo-open-registry") {
     await Neutralino.os.open(REGISTRY_URL).catch(e => console.error("abrir registro.bl:", e));
     return;
