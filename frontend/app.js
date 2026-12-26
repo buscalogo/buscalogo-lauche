@@ -1140,8 +1140,6 @@ async function refreshDomains() {
       return b;
     };
     item.append(link, where,
-      button("Mudar endereço", b => domAsk(item, b, "Novo endereço (em branco = este computador)", "Salvar", v =>
-        domRun(b, "Mudando…", async () => { await domPost("endereco", { dominio: x.dominio, endereco: v }); return `Pronto, ${x.dominio} mudou de endereço.`; }))),
       button("Transferir", b => domAsk(item, b, `Chave de quem vai receber ${x.dominio}. Não dá para desfazer.`, "Transferir para sempre", v =>
         domRun(b, "Transferindo…", async () => { await domPost("transferir", { dominio: x.dominio, chave: v }); return `Pronto, ${x.dominio} foi transferido.`; }))));
     list.append(item);
