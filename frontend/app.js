@@ -1723,8 +1723,13 @@ async function repairDatabase() {
   try {
     const r = await fetch("/api/couchdb/repair", { method: "POST", credentials: "same-origin" });
     const d = await r.json();
-    if (!r.ok) throw new Error(d.error || "falha no reparo");
-    showWaitMsg("Banco de dados reparado.");
+    if (r.status === 409) { // o reparo automático chegou antes
+      showWaitMsg("O banco de dados já está sendo reparado. Aguarde um pouco.");
+    } else if (!r.ok) {
+      throw new Error(d.error || "falha no reparo");
+    } else {
+      showWaitMsg("Banco de dados reparado.");
+    }
   } catch (e) {
     showWaitMsg(`O reparo não funcionou: ${e.message || e}`, true);
   }

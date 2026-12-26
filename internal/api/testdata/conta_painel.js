@@ -181,8 +181,10 @@ const preenche = (p) => { for (const c of ["username", "password", "password-con
     me = [403, "x"]; await um(() => {}); assert(saida()); me = fora;
 
     p.repara = () => [409, { error: "já está sendo reparado" }];
-    await p.repairDatabase(); assert.match(p.$("#setup-wait-result").textContent, /já está sendo reparado/);
-    assert(!p.$("#wait-repair").disabled && p.reparos === 1);
+    await p.repairDatabase(); assert.equal(p.$("#setup-wait-result").textContent, "O banco de dados já está sendo reparado. Aguarde um pouco."); // não é falha
+    p.repara = () => [500, { error: "sem espaço" }];
+    await p.repairDatabase(); assert.match(p.$("#setup-wait-result").textContent, /não funcionou: sem espaço/);
+    assert(!p.$("#wait-repair").disabled && p.reparos === 2);
     await p.waitImport(); assert.match(p.$("#setup-wait-result").textContent, /Selecione o arquivo/);
     p.$("#wait-import-file").files = [{ text: async () => "{}" }];
     await p.waitImport(); assert.match(p.$("#setup-wait-result").textContent, /senha curta/); assert.equal(p.tela(), "wait");
