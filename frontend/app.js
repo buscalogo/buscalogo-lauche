@@ -1183,6 +1183,13 @@ function domFromLink() {
   domMsg(`Para registrar ${m[1]}${m[2]}, volte ao registro.bl, permita que o navegador acesse aplicativos deste dispositivo e tente de novo.`);
 }
 
+// Dentro da janela do programa um link não abre o navegador: quem abre é a página de fora.
+document.querySelectorAll("[data-open-registry]").forEach(a => a.addEventListener("click", e => {
+  if (window.parent === window) return;
+  e.preventDefault();
+  window.parent.postMessage({ type: "buscalogo-open-registry" }, "*");
+}));
+
 function initDomains() {
   $("#dns-home-domains").addEventListener("click", openDomains);
   $("#dom-back").addEventListener("click", () => {
