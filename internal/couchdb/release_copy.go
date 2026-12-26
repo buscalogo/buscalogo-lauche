@@ -7,7 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 )
-const bundledReleasePath = "/opt/buscalogo/data/bin/couchdb"
+// bundledReleasePath é variável só para os testes não mexerem no que estiver instalado.
+var bundledReleasePath = "/opt/buscalogo/data/bin/couchdb"
 
 func releaseManifestField(root, key string) string {
 	data, err := os.ReadFile(filepath.Join(root, "MANIFEST"))

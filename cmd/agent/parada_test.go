@@ -1,13 +1,14 @@
 package main
 
 import (
-	"fmt"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"buscalogo-agent/internal/api"
 	"buscalogo-agent/internal/config"
 	"buscalogo-agent/internal/logx"
+	"buscalogo-agent/internal/process"
 	"buscalogo-agent/internal/singleinstance"
 )
 
@@ -182,4 +184,32 @@ func TestRegistroFechaPorUltimo(t *testing.T) {
 	default:
 		t.Error("o registro ficou aberto")
 	}
+}
+
+// Depois do pedido de parada nenhum programa filho começa: um que reiniciasse sozinho ficaria
+// para trás. A trava vale para o processo inteiro, então o teste roda em outro.
+func TestPararImpedeNovosFilhos(t *testing.T) {
+	if os.Getenv("TESTE_PARADA_FILHO") == "" {
+		c := exec.Command(os.Args[0], "-test.run=^TestPararImpedeNovosFilhos$")
+		c.Env = append(os.Environ(), "TESTE_PARADA_FILHO=1")
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return
+	}
+	filho := func() *process.Managed {
+		return process.New(process.Options{Name: "teste", Binary: os.Args[0], Args: []string{"-test.run=^$"}, LogSource: "teste", LogBuf: logx.NewBuffer(16)})
+	}
+	antes := filho()
+	if err := antes.Start(); err != nil {
+		t.Fatalf("antes da parada: %v", err)
+	}
+	_ = antes.Stop()
+	p := novaParada(logx.NewBuffer(16))
+	p.aoParar("durante", func() {
+		if err := filho().Start(); err == nil {
+			t.Error("um filho começou no meio da parada")
+		}
+	})
+	p.para()
 }

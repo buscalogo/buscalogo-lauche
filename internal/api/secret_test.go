@@ -3,6 +3,8 @@ package api
 import (
 	"net"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -18,7 +20,8 @@ func TestChavesSoNoPainelLocal(t *testing.T) {
 		cfg.API.Listen = listen
 		cfg.API.Token = "senha-de-teste"
 		s := New(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-		for _, path := range []string{"/api/yggdrasil/identity", "/api/account/export", "/api/config", "/api/logs/recent"} {
+		for _, path := range []string{"/api/yggdrasil/identity", "/api/account/export", "/api/account/import", "/api/config", "/api/p2p/config", "/api/scraper/config",
+			"/api/couchdb/regenerate-password", "/api/logs/recent"} {
 			try := func(from, header, value string) (code int) {
 				// Sem os serviços, passar pela proteção pode terminar em pânico; aqui só importa o 403.
 				defer func() { _ = recover() }()
@@ -82,7 +85,14 @@ func TestPainelAbertoPelaRede(t *testing.T) {
 	cfg := config.Default()
 	cfg.API.Listen = "0.0.0.0:9970"
 	cfg.API.Token = "senha-de-teste"
-	cfg.CouchDB.Port = 1 // nada escuta aqui
+	// Um CouchDB de mentira na pasta temporária: o teste não olha o que estiver instalado.
+	cfg.CouchDB.Port, cfg.CouchDB.Mode, cfg.CouchDB.ExternalPath = 1, "external", t.TempDir()
+	if err := os.Mkdir(filepath.Join(cfg.CouchDB.ExternalPath, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg.CouchDB.ExternalPath, "bin", "couchdb"), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	buf := logx.NewBuffer(16)
 	s := New(cfg, buf, nil, nil, couchdb.New(cfg, buf), nil, account.New(nil, nil), nil, nil, nil, nil, nil, nil)
 	pede := func(metodo, caminho, corpo, host, origem string, cab ...string) *httptest.ResponseRecorder {
