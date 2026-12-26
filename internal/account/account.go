@@ -73,6 +73,16 @@ type userDoc struct {
 	PublicKey    string `json:"public_key"`
 	CreatedAt    string `json:"created_at"`
 	UpdatedAt    string `json:"updated_at"`
+
+	// doArquivo: o banco respondeu, mas a cópia em arquivo é mais nova, ou só ela existe.
+	doArquivo bool
+}
+
+// maisNovo compara a data da última mudança; uma data que não se lê é a mais antiga.
+func (d *userDoc) maisNovo(que *userDoc) bool {
+	a, _ := time.Parse(time.RFC3339, d.UpdatedAt)
+	b, _ := time.Parse(time.RFC3339, que.UpdatedAt)
+	return a.After(b)
 }
 
 type serverConfigDoc struct {
@@ -441,7 +451,47 @@ func (s *Service) cadastros() ([]*userDoc, error) {
 		}
 		out = append(out, &doc)
 	}
-	return out, nil
+	return comAsCopias(out), nil
+}
+
+// comAsCopias junta aos cadastros do banco os que estão em arquivo: sem o banco, a conta é
+// restaurada e gravada só ali. Quando as duas cópias discordam, vale a mais nova; no empate, o banco.
+func comAsCopias(docs []*userDoc) []*userDoc {
+	copias, _ := loadUserFiles()
+	for _, c := range copias {
+		c.doArquivo = true
+		i := slices.IndexFunc(docs, func(d *userDoc) bool { return d.UserID == c.UserID })
+		if i < 0 {
+			docs = append(docs, c)
+		} else if c.maisNovo(docs[i]) {
+			docs[i] = c
+		}
+	}
+	return docs
+}
+
+// igualaCopias acerta a cópia que falta ou ficou para trás, no arquivo ou no banco. Quem chama já
+// conferiu que o cadastro é da chave deste computador. Uma falha não impede de entrar: fica para a próxima.
+func (s *Service) igualaCopias(doc *userDoc) {
+	if !s.useCouch() || !s.trocaMu.TryLock() {
+		return // uma troca em andamento já grava as duas
+	}
+	defer s.trocaMu.Unlock()
+	if doc.doArquivo {
+		doc.Rev = s.userRev(doc.ID)
+		raw, _ := json.Marshal(doc)
+		_ = s.cdb.EnsureDB(usersDB)
+		if err := s.cdb.PutDoc(usersDB, doc.ID, raw); err != nil && s.buf != nil {
+			s.buf.Warnf("account", "levar o cadastro ao banco: %v", err)
+		}
+		return
+	}
+	if copia, err := loadUserFile(doc.UserID); err == nil && copia != nil && !doc.maisNovo(copia) {
+		return
+	}
+	if err := saveUserFile(doc); err != nil && s.buf != nil {
+		s.buf.Warnf("account", "copiar o cadastro em arquivo: %v", err)
+	}
 }
 
 // findByUsername devolve os cadastros com esse nome. Pode haver mais de um: criar uma conta e
@@ -463,7 +513,12 @@ func (s *Service) findByID(userID string) (*userDoc, error) {
 	body, rev, err := s.cdb.GetDoc(usersDB, "user_"+userID)
 	if err != nil {
 		if strings.Contains(err.Error(), "not found") {
-			return nil, nil
+			// Só a cópia em arquivo tem o cadastro, ou ninguém tem.
+			doc, err := loadUserFile(userID)
+			if doc != nil {
+				doc.doArquivo = true
+			}
+			return doc, err
 		}
 		if doc, err2 := loadUserFile(userID); err2 == nil && doc != nil {
 			return doc, nil
@@ -481,6 +536,10 @@ func (s *Service) findByID(userID string) (*userDoc, error) {
 	doc.Rev = rev
 	if doc.UserID == "" {
 		doc.UserID = userID
+	}
+	if copia, err := loadUserFile(userID); err == nil && copia != nil && copia.maisNovo(&doc) {
+		copia.doArquivo = true
+		return copia, nil
 	}
 	return &doc, nil
 }
@@ -639,6 +698,7 @@ func (s *Service) RestoreSession() {
 	if doc.PublicKey == "" {
 		doc.PublicKey = want
 	}
+	s.igualaCopias(doc)
 	user := publicFromDoc(doc)
 	s.mu.Lock()
 	s.sessionTok = sf.Token
@@ -854,6 +914,7 @@ func (s *Service) Login(username, password string) (*PublicUser, string, error) 
 		doc.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 		_ = s.putUser(doc)
 	}
+	s.igualaCopias(doc)
 
 	user := publicFromDoc(doc)
 	token, err := s.setSession(user, priv)
