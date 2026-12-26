@@ -111,11 +111,30 @@
 
 <!-- Gate: sem conta = cadastro; com conta sem login = login; sem resposta do Agent = espera -->
 <div id="setup-gate" class="setup-gate" style="display:none" aria-hidden="true">
-  <div class="setup-gate-card" id="setup-panel-wait" style="display:none" role="status">
+  <div class="setup-gate-card" id="setup-panel-wait" style="display:none">
     <img src="/logo.png" alt="BuscaLogo" width="56" height="56">
     <h2>Só um momento</h2>
-    <p id="setup-wait-msg">Não foi possível consultar a conta. Tentando de novo…</p>
-    <p class="hint">Isso não quer dizer que a sua conta foi apagada. Esta tela some sozinha quando o BuscaLogo responder.</p>
+    <p id="setup-wait-msg" role="status">O BuscaLogo ainda está iniciando. Tentando de novo…</p>
+    <p id="setup-wait-calm" class="hint" style="display:none">Isso não quer dizer que a sua conta foi apagada. Esta tela some sozinha quando o BuscaLogo responder.</p>
+    <div id="setup-wait-exit" style="display:none;text-align:left;margin-top:16px">
+      <p class="hint">O banco de dados está demorando mais que o normal. Se continuar assim, tente repará-lo. Se não resolver e você tiver o arquivo do backup, restaure-o.</p>
+      <div class="actions" style="justify-content:center">
+        <button id="wait-repair" class="btn green" type="button">Reparar banco de dados</button>
+      </div>
+      <details style="margin-top:16px">
+        <summary style="cursor:pointer;font-weight:600;font-size:13px">Recuperar com backup JSON</summary>
+        <div class="form" style="margin-top:10px;gap:10px">
+          <label>Arquivo
+            <input id="wait-import-file" type="file" accept="application/json,.json">
+          </label>
+          <label>Nova senha
+            <input id="wait-import-password" type="password" minlength="6" placeholder="nova senha">
+          </label>
+          <button id="wait-import" class="btn" type="button">Importar e continuar</button>
+        </div>
+      </details>
+      <p id="setup-wait-result" class="hint" style="margin:12px 0 0;display:none"></p>
+    </div>
   </div>
 
   <div class="setup-gate-card" id="setup-panel-register" style="display:none">

@@ -13,21 +13,27 @@ function pagina(agente) {
     value: "", textContent: "", style: { display: "none" }, setAttribute() {}, classList: { toggle() {} },
     closest: () => (caixa[s] ??= { open: false }),
   };
-  const p = { $, avisos: [], pedidos: [], aceita: true, mensagens: [], esperas: 0 };
+  const p = { $, avisos: [], pedidos: [], aceita: true, mensagens: [], esperas: 0, agora: 1e12, reparos: 0 };
   const window = { confirm: (t) => (p.avisos.push(t.split("\n")[0]), p.aceita) };
   const fetch = async (url, o) => {
+    if (url === "/api/couchdb/repair") {
+      p.reparos++;
+      const [status, json] = p.repara();
+      return { ok: status < 300, status, json: async () => json };
+    }
     const corpo = o?.body ? JSON.parse(o.body) : null;
     if (corpo) p.pedidos.push(corpo);
-    const [status, json] = agente(url.replace("/api/account/", ""), corpo); // um erro aqui é falha de rede
+    const [status, json] = await agente(url.replace("/api/account/", ""), corpo); // um erro aqui é falha de rede
     return { ok: status < 300, status, json: async () => (typeof json === "string" ? JSON.parse(json) : json) };
   };
   const msg = (t) => p.mensagens.push(t);
   const document = { body: { classList: { toggle() {} } }, querySelector: () => null };
-  const espera = (f) => (p.esperas++, setTimeout(f, 1)); // o relógio do painel, sem a demora
-  const nomes = "applyAccountMe, refreshAccountInfo, bootAccountGate, gateNewAccount, gateLogin, gateImport, setupRegister";
-  Object.assign(p, new Function("$", "window", "fetch", "document", "toast", "showAccountMsg", "showSetupMsg", "showGateLoginMsg", "applyDNSProfile", "setTimeout",
+  const espera = (f, ms) => (ms === 3000 ? p.demora = f : (p.esperas++, setTimeout(f, 1))); // o relógio do painel, sem a demora
+  const Date = { now: () => p.agora };
+  const nomes = "applyAccountMe, refreshAccountInfo, bootAccountGate, gateNewAccount, gateLogin, gateImport, waitImport, repairDatabase, setupRegister";
+  Object.assign(p, new Function("$", "window", "fetch", "document", "toast", "showAccountMsg", "showSetupMsg", "showGateLoginMsg", "applyDNSProfile", "setTimeout", "Date",
     `let dnsProfileApplied = false;\n${src.slice(a, b)}\n${src.slice(c, d)}\nreturn { ${nomes} };`)(
-    $, window, fetch, document, () => {}, msg, msg, msg, () => {}, espera));
+    $, window, fetch, document, () => {}, msg, msg, msg, () => {}, espera, Date));
   p.saida = () => $("#gate-lost-key").style.display !== "none";
   p.entrada = () => $("#setup-panel-login").style.display !== "none";
   p.tela = () => ["register", "login", "wait"].filter((n) => $(`#setup-panel-${n}`).style.display !== "none").join() || ($("#setup-gate").style.display === "none" ? "painel" : "nada");
@@ -145,8 +151,11 @@ const preenche = (p) => { for (const c of ["username", "password", "password-con
         const fim = p[inicio]();
         await new Promise((r) => setTimeout(r, 5));
         assert.equal(p.tela(), "wait", `${nome}/${inicio}: mostrou ${p.tela()}`);
-        const texto = p.$("#setup-wait-msg").textContent;
-        if (/indisponível/.test(nome)) assert.match(texto, /serviço de conta indisponível.*Tentando de novo/i, nome);
+        const texto = p.$("#setup-wait-msg").textContent, calma = p.$("#setup-wait-calm").style.display !== "none";
+        // Só quem tem conta, e a página sabe disso, lê que ela não foi apagada.
+        assert.equal(calma, inicio === "refreshAccountInfo", `${nome}/${inicio}: aviso sobre a conta`);
+        if (inicio === "bootAccountGate") assert.equal(texto, "O BuscaLogo ainda está iniciando. Tentando de novo…", nome);
+        else if (/indisponível/.test(nome)) assert.match(texto, /serviço de conta indisponível.*Tentando de novo/i, nome);
         else assert.equal(texto, "Não foi possível consultar a conta. Tentando de novo…", nome);
         await fim;
         for (let i = 0; i < 200 && p.tela() === "wait"; i++) await new Promise((r) => setTimeout(r, 2));
@@ -155,6 +164,62 @@ const preenche = (p) => { for (const c of ["username", "password", "password-con
         assert.equal(p.esperas, antes, `${nome}/${inicio}: continuou perguntando depois de saber`);
       }
     }
+  }
+  { // o banco não abre: depois de um minuto há o que fazer, e nunca é criar uma conta
+    const fora = [200, { ok: true, logged_in: false, setup_required: false, conta_indisponivel: true, error: "o banco de dados da conta ainda não respondeu" }];
+    const dentro = [200, { ok: true, has_account: true, logged_in: true, user: { username: "ana" } }];
+    let me = fora, importa = [400, { error: "senha curta" }];
+    const p = pagina((rota) => (rota === "me" ? me : importa));
+    const saida = () => p.$("#setup-wait-exit").style.display !== "none";
+    const um = async (f) => { f(); for (let i = 0; i < 50; i++) await new Promise((r) => setTimeout(r, 1)); };
+    await um(() => p.refreshAccountInfo()); assert(p.tela() === "wait" && !saida(), "ofereceu cedo demais");
+    p.agora += 59e3; await um(() => {}); assert(!saida());
+    p.agora += 2e3; await um(() => {});
+    assert(p.tela() === "wait" && saida(), "um minuto depois não há saída");
+    assert.match(p.$("#setup-wait-msg").textContent, /^O banco de dados da conta ainda não respondeu\. /);
+    // Uma falha de rede no meio não tira o formulário de quem está escrevendo.
+    me = [403, "x"]; await um(() => {}); assert(saida()); me = fora;
+
+    p.repara = () => [409, { error: "já está sendo reparado" }];
+    await p.repairDatabase(); assert.match(p.$("#setup-wait-result").textContent, /já está sendo reparado/);
+    assert(!p.$("#wait-repair").disabled && p.reparos === 1);
+    await p.waitImport(); assert.match(p.$("#setup-wait-result").textContent, /Selecione o arquivo/);
+    p.$("#wait-import-file").files = [{ text: async () => "{}" }];
+    await p.waitImport(); assert.match(p.$("#setup-wait-result").textContent, /senha curta/); assert.equal(p.tela(), "wait");
+    importa = [200, { ok: true, me: dentro[1] }]; me = dentro;
+    await p.waitImport(); assert.equal(p.tela(), "painel", "restaurar o backup não abriu o painel");
+    assert(!p.pedidos.some((c) => "username" in c));
+    me = fora; await p.refreshAccountInfo(); assert(p.tela() === "wait" && !saida(), "a contagem não recomeçou");
+    me = dentro;
+  }
+  { // só falhas de rede: o Agent está parado, e estes botões não serviriam para nada
+    const p = pagina(() => { throw new TypeError("x"); });
+    await p.refreshAccountInfo(); p.agora += 120e3; await p.refreshAccountInfo();
+    assert(p.$("#setup-wait-exit").style.display === "none" && p.$("#setup-wait-calm").style.display === "none");
+    assert.equal(p.$("#setup-wait-msg").textContent, "O BuscaLogo não está respondendo. Tentando de novo…");
+  }
+  { // uma resposta atrasada não desfaz a mais nova
+    const presas = [];
+    const e = { cadastro: false }, bom = agente(e);
+    let prende = false;
+    const p = pagina((rota, corpo) => (rota === "me" && prende ? new Promise((r) => presas.push(r)) : bom(rota, corpo)));
+    await p.refreshAccountInfo(); prende = true;
+    const velha = p.refreshAccountInfo(); await null; prende = false;
+    await p.setupRegister(); assert.equal(p.tela(), "painel");
+    presas[0]([200, { ok: true, has_account: false, logged_in: false, setup_required: true }]);
+    const d = await velha;
+    assert.equal(p.tela(), "painel", "a resposta velha trouxe a tela de cadastro de volta");
+    assert.equal(d?.logged_in, true);
+  }
+  { // o primeiro pedido não volta: a página não fica em branco; depois, uma demora não cobre o painel
+    let solta;
+    const dentro = [200, { ok: true, has_account: true, logged_in: true, user: { username: "ana" } }];
+    const p = pagina(() => new Promise((r) => (solta = () => r(dentro))));
+    let q = p.refreshAccountInfo(); assert.notEqual(p.tela(), "wait");
+    p.demora(); assert.equal(p.tela(), "wait"); assert.match(p.$("#setup-wait-msg").textContent, /ainda está iniciando/);
+    solta(); await q; assert.equal(p.tela(), "painel");
+    p.demora = null; q = p.refreshAccountInfo(); p.demora?.(); assert.equal(p.tela(), "painel");
+    solta(); await q;
   }
   { // pela rede, sem ter entrado: pede a senha, não uma conta nova
     const p = pagina(() => [200, { ok: true, has_account: true, logged_in: false, setup_required: false, login_required: true, locked: true }]);
@@ -171,4 +236,5 @@ const preenche = (p) => { for (const c of ["username", "password", "password-con
     assert(p.avisos.length === 0 && p.$("#setup-orphan-key").style.display === "none");
   }
   console.log("ok");
+  process.exit(0); // as páginas sem resposta continuariam perguntando
 })().catch((e) => { console.error(e.message); process.exit(1); });
