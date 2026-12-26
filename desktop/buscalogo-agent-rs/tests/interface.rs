@@ -145,6 +145,7 @@ fn diz_o_que_falta_para_o_registro_funcionar() {
     t.clica("Meus domínios");
     t.espera("está aberto para a rede");
     assert!(!t.tem("Abrir o registro.bl") && t.tem("Abrir o painel completo"));
+    assert!(!t.tem("Registre o primeiro no site"));
 }
 
 #[test]

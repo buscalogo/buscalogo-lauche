@@ -144,7 +144,12 @@ impl DomainsView {
         }
         if p.domains.is_empty() {
             ui.add(Label::new("Você ainda não tem domínios").font(TextRole::Title3));
-            muted(ui, "Registre o primeiro no site. Ele aparece aqui sozinho, em alguns segundos.");
+            let text = if site == RegistrySite::Ready {
+                "Registre o primeiro no site. Ele aparece aqui sozinho, em alguns segundos."
+            } else {
+                "Quando você tiver um, ele aparece aqui sozinho."
+            };
+            muted(ui, text);
             return;
         }
         if p.domains.len() >= FILTER_FROM {
