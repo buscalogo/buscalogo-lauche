@@ -213,14 +213,74 @@ fn a_janela_nova_herda_o_agent_e_so_troca_por_um_arquivo_mais_novo() {
     assert!(s.mudancas().is_empty(), "o Agent continua");
 }
 
+/// O pacote 0.1.31 está instalado, e quem o instalou não reiniciou o Agent.
+#[test]
+fn a_janela_nova_reinicia_o_agent_de_antes_uma_vez() {
+    for (reinicio, minha, pedidos, texto) in [
+        (Some(Duration::from_millis(400)), "0.1.31", 1, "atualizado para a versão 0.1.31"),
+        (None, "0.1.31", 1, "O Agent continua na versão 0.1.30"),
+        (None, "0.1.30", 0, ""),
+        // Uma janela mais antiga que o Agent não mexe nele.
+        (None, "0.1.9", 0, ""),
+    ] {
+        let f = Falso::novo("de-antes", None);
+        let s = Servidor::em(&format!("127.0.0.1:{}", f.porta));
+        s.estado().reinicio = reinicio;
+        let mut t = monta(&f.url(), f.daemon(), None, |s| {
+            s.version = Some(minha);
+            s.patience = Duration::from_secs(2);
+        });
+        aparece(&mut t, "Ajustes");
+        t.get_by_label("Ajustes").click();
+        aparece(&mut t, "Atualização");
+        aparece(&mut t, texto);
+        std::thread::sleep(Duration::from_millis(700));
+        t.step();
+        assert_eq!(s.mudancas().iter().filter(|m| m.caminho == "/api/system/restart").count(), pedidos);
+        assert!(!existe(&f.pasta, "abriu"), "não abre outro enquanto ele reinicia");
+    }
+}
+
+#[test]
+fn a_janela_se_troca_mesmo_sem_o_agent_mudar_de_versao() {
+    let f = Falso::novo("por-fora", None);
+    let _s = Servidor::em(&format!("127.0.0.1:{}", f.porta));
+    let arquivo = f.pasta.join("janela");
+    std::fs::write(&arquivo, "").unwrap();
+    let troca = Arc::new(Relaunch::of(&arquivo).unwrap());
+    let mut t = monta(&f.url(), f.daemon(), Some(troca.clone()), |s| s.settling = Duration::from_millis(900));
+    aparece(&mut t, "Tudo funcionando");
+    let depois = std::time::SystemTime::now() + Duration::from_secs(5);
+    std::fs::File::options().write(true).open(&arquivo).unwrap().set_modified(depois).unwrap();
+    t.step();
+    assert!(!troca.asked(), "quem instalou ainda pode reiniciar o Agent");
+    let inicio = Instant::now();
+    while !troca.asked() {
+        assert!(inicio.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(20));
+        t.step();
+    }
+    assert!(inicio.elapsed() >= Duration::from_millis(800));
+}
+
 fn tela(url: &str, daemon: Daemon) -> Harness<'static, App> {
     com_troca(url, daemon, None)
 }
 
 fn com_troca(url: &str, daemon: Daemon, relaunch: Option<Arc<Relaunch>>) -> Harness<'static, App> {
+    monta(url, daemon, relaunch, |_| {})
+}
+
+fn monta(
+    url: &str,
+    daemon: Daemon,
+    relaunch: Option<Arc<Relaunch>>,
+    ajusta: impl FnOnce(&mut Service),
+) -> Harness<'static, App> {
     let (tx, events) = channel();
     let mut service = Service::new(Client::new(url.to_owned()), tx, || {});
     service.daemon = Arc::new(daemon);
+    ajusta(&mut service);
     let parts = Parts {
         store: Store::at(None),
         config: Config::default(),

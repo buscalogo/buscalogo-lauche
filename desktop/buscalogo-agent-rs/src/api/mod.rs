@@ -495,6 +495,11 @@ impl Client {
         self.act::<serde_json::Value>("/api/shutdown", QUICK).map(drop)
     }
 
+    /// Pede ao Agent para reiniciar, no programa que está instalado agora.
+    pub fn restart(&self) -> Result<()> {
+        self.act::<Value>("/api/system/restart", QUICK).map(drop)
+    }
+
     /// Repara o banco de dados em que o Agent guarda a conta. Não a apaga.
     pub fn repair_database(&self) -> Result<Repair> {
         match self.act::<Value>("/api/couchdb/repair", REPAIR) {

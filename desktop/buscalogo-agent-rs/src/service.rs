@@ -129,6 +129,10 @@ pub struct Service {
     /// Quanto esperar o Agent voltar depois de uma atualização.
     pub patience: Duration,
     pub daemon: Arc<Daemon>,
+    /// A versão em que esta janela veio.
+    pub version: Option<&'static str>,
+    /// Quanto esperar quem instalou um pacote reiniciar o Agent.
+    pub settling: Duration,
     /// Quanto a consulta da conta pode demorar em uma partida normal.
     pub account_patience: Duration,
     /// De onde saber se o Agent abre sozinho. `None`: vale o que ele diz.
@@ -148,6 +152,8 @@ impl Service {
             wake: Arc::new(wake),
             patience: PATIENCE,
             daemon: Arc::default(),
+            version: None,
+            settling: Duration::from_secs(60),
             account_patience: Duration::from_secs(60),
             autostart: None,
             choose_place: Arc::new(choose_place),
@@ -244,6 +250,21 @@ impl Service {
                 wake();
             };
             let result = install_update(c, &current, patience, tell);
+            if result.is_err() {
+                daemon.will_be_replaced(false);
+            }
+            Event::Update(UpdateStep::Finished(result))
+        });
+    }
+
+    /// O pacote novo está instalado, mas o Agent em execução é o de antes, de
+    /// versão `current`: quem instalou não o reiniciou.
+    pub fn finish_update(&self, current: String) {
+        let Self { patience, daemon, .. } = self.clone();
+        self.background("reinicio", move |c| {
+            daemon.will_be_replaced(true);
+            let result = c.restart().map_err(|e| e.to_string());
+            let result = result.and_then(|()| comes_back(c, &current, patience));
             if result.is_err() {
                 daemon.will_be_replaced(false);
             }
@@ -361,13 +382,15 @@ fn overview(c: &Client) -> Result<Overview, ApiError> {
     })
 }
 
+/// Entre uma pergunta e outra ao Agent.
+const PAUSE: Duration = Duration::from_millis(500);
+
 fn install_update(
     c: &Client,
     current: &str,
     patience: Duration,
     tell: impl Fn(UpdateStep),
 ) -> Result<String, String> {
-    const PAUSE: Duration = Duration::from_millis(500);
     let text = |e: ApiError| e.to_string();
     if c.update().map_err(text)?.state != "ready" {
         tell(UpdateStep::Downloading(0));
@@ -397,6 +420,11 @@ fn install_update(
         Err(e) => return Err(e.to_string()),
     }
     tell(UpdateStep::Restarting);
+    comes_back(c, current, patience)
+}
+
+/// Espera o Agent voltar em uma versão que não seja `current`.
+fn comes_back(c: &Client, current: &str, patience: Duration) -> Result<String, String> {
     let started = Instant::now();
     let mut answered = false;
     while started.elapsed() < patience {

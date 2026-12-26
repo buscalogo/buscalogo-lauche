@@ -15,5 +15,8 @@ pub const APP_SLUG: &str = "buscalogo-agent-ui";
 /// Onde o Agent atende neste computador.
 pub const DEFAULT_API: &str = "http://127.0.0.1:9970";
 
+/// A versão do pacote em que esta janela veio. Sem ela em uma compilação avulsa.
+pub const VERSION: Option<&str> = option_env!("BUSCALOGO_VERSION");
+
 /// Troca o endereço do Agent nos testes, como `--api`.
 pub const API_ENV: &str = "BUSCALOGO_AGENT_API";

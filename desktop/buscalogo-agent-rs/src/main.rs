@@ -8,7 +8,7 @@ use std::sync::mpsc::channel;
 use buscalogo_agent_ui::api::{Client, normalize_base};
 use buscalogo_agent_ui::autostart::Folders;
 use buscalogo_agent_ui::daemon::Daemon;
-use buscalogo_agent_ui::identity::{API_ENV, APP_ID, DEFAULT_API};
+use buscalogo_agent_ui::identity::{API_ENV, APP_ID, DEFAULT_API, VERSION};
 use buscalogo_agent_ui::relaunch::{RESUME, Relaunch, Resume};
 use buscalogo_agent_ui::service::{Event, Service};
 use buscalogo_agent_ui::session::Session;
@@ -105,6 +105,7 @@ fn run(base: &str, resume: Option<Resume>, relaunch: Option<Arc<Relaunch>>) -> R
         let daemon = Daemon::find(base).into();
         let mut service = Service::new(Client::new(base.to_owned()), tx, move || waker.wake());
         service.daemon = daemon;
+        service.version = VERSION;
         service.autostart = Folders::here();
         service
     };

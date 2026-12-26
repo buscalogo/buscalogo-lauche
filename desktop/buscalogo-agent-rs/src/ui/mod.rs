@@ -107,6 +107,10 @@ pub struct App {
     first_version: Option<String>,
     /// O Agent mudou de versão com esta janela aberta.
     outdated: bool,
+    /// Desde quando há um programa mais novo no lugar desta janela.
+    newer_since: Option<Instant>,
+    /// Já pediu ao Agent de antes da atualização para reiniciar.
+    finished: bool,
     quit: bool,
     /// A janela está fechando para a bandeja.
     hide: bool,
@@ -118,6 +122,12 @@ pub struct App {
     headless: bool,
     /// Quando a janela mudou de lugar ou tamanho pela última vez.
     geometry_changed: Option<Instant>,
+}
+
+/// A versão `a` vem antes da `b`? Na dúvida, não.
+fn older(a: &str, b: &str) -> bool {
+    let parts = |v: &str| v.split('.').map(|p| p.parse().ok()).collect::<Option<Vec<u32>>>();
+    matches!((parts(a), parts(b)), (Some(a), Some(b)) if a.len() == b.len() && a < b)
 }
 
 impl App {
@@ -151,6 +161,8 @@ impl App {
             resumed: None,
             first_version: None,
             outdated: false,
+            newer_since: None,
+            finished: false,
             quit: false,
             hide: false,
             show: false,
@@ -172,7 +184,17 @@ impl App {
     /// Troca esta janela pelo programa novo, se a atualização trouxe um e isso
     /// não interrompe nada.
     fn renew(&mut self) {
-        let Some(relaunch) = self.relaunch.as_ref().filter(|_| self.outdated && !self.quit) else { return };
+        let Some(relaunch) = self.relaunch.as_ref().filter(|_| !self.quit) else { return };
+        if !self.outdated {
+            // Um pacote instalado por fora do Agent não o reinicia: a janela nova cuida disso.
+            if !relaunch.newer() {
+                self.newer_since = None;
+                return;
+            }
+            if self.newer_since.get_or_insert_with(Instant::now).elapsed() < self.service.settling {
+                return;
+            }
+        }
         let writing = !self.headless
             && match self.section {
                 Section::Account => self.account.typing(),
@@ -282,6 +304,14 @@ impl App {
                     self.domains.reload(&self.service);
                 }
                 let version = &o.status.version;
+                let old = matches!(self.service.daemon.kind(), Some(Kind::Program(_)))
+                    && !o.light()
+                    && self.service.version.is_some_and(|mine| older(version, mine));
+                if old && !std::mem::replace(&mut self.finished, true) {
+                    self.resumed = None;
+                    self.settings.update_step(UpdateStep::Restarting);
+                    self.service.finish_update(version.clone());
+                }
                 self.outdated |= self.first_version.get_or_insert_with(|| version.clone()) != version;
                 if let Some(resume) = self.resumed.take() {
                     let text = format!("Pronto. O BuscaLogo Agent está na versão {version}.");

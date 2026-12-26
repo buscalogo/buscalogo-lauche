@@ -413,6 +413,13 @@ fn responder(e: &mut Estado, p: &Pedido) -> (u16, Value) {
             e.banco = true;
             (200, json!({ "ok": true }))
         }
+        ("POST", "/api/system/restart") => {
+            if let Some(tempo) = e.reinicio {
+                e.fora_ate = Some(Instant::now() + tempo);
+                e.versao = "0.1.31";
+            }
+            (200, json!({ "ok": true, "scope": "all" }))
+        }
         ("POST", "/api/shutdown") => {
             e.fora_ate = Some(Instant::now() + Duration::from_secs(3600));
             (200, json!({ "ok": true }))
