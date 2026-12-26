@@ -39,7 +39,10 @@
     </Property>
     <CustomAction Id="EncerraJanelaAntiga" Directory="System64Folder" Execute="immediate" Return="ignore"
         ExeCommand="&quot;[System64Folder]taskkill.exe&quot; /F /IM buscalogo-agent.exe" />
-    <CustomAction Id="AbreJanelaNova" FileRef="NeutralinoFile" ExeCommand="" Execute="immediate" Return="asyncNoWait" />
+    <!-- Pelo Explorer, como o atalho: aberta pelo próprio instalador, ela não voltaria sozinha na
+         atualização seguinte. -->
+    <CustomAction Id="AbreJanelaNova" Directory="WindowsFolder" Execute="immediate" Return="asyncNoWait"
+        ExeCommand="&quot;[WindowsFolder]explorer.exe&quot; &quot;[#NeutralinoFile]&quot;" />
     <InstallExecuteSequence>
       <Custom Action="EncerraJanelaAntiga" Before="InstallValidate" Condition="JANELAANTIGA AND NOT REMOVE" />
       <Custom Action="AbreJanelaNova" After="InstallFinalize" Condition="JANELAANTIGA AND NOT REMOVE AND UILevel &gt; 2" />
