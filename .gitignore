@@ -43,6 +43,7 @@ dist/msi-stage/
 dist/msi-stage-rust/
 dist/deb/
 dist/deb-rust/
+dist/janela-rust/
 dist/deb-registry-*/
 dist/deb-agent-server-*/
 dist/buscalogo-registry_*
