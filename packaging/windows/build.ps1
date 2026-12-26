@@ -8,14 +8,14 @@
 # Usage (from repo root on Windows PowerShell):
 #   .\packaging\windows\build.ps1
 #   .\packaging\windows\build.ps1 -Version 0.1.14
-#   .\packaging\windows\build.ps1 -Ui rust      (depois de `make msi-stage UI=rust`)
+#   .\packaging\windows\build.ps1 -Ui neutralino   (a janela antiga, depois de `make msi-stage UI=neutralino`)
 
 param(
     [string]$Version = "",
     [string]$StageDir = "",
     [string]$OutDir = "",
-    [ValidateSet("neutralino", "rust")]
-    [string]$Ui = "neutralino"
+    [ValidateSet("rust", "neutralino")]
+    [string]$Ui = "rust"
 )
 
 $ErrorActionPreference = "Stop"
@@ -33,8 +33,8 @@ if ($Version -notmatch '^\d+\.\d+\.\d+') {
     throw "VERSION must look like x.y.z (got '$Version')"
 }
 
-# A janela em Rust sai em pasta e arquivo com "-rust", sem trocar os de sempre.
-$Suffix = if ($Ui -eq "rust") { "-rust" } else { "" }
+# A janela antiga sai em pasta e arquivo com "-neutralino", sem trocar os de sempre.
+$Suffix = if ($Ui -eq "rust") { "" } else { "-$Ui" }
 if (-not $StageDir) { $StageDir = Join-Path $Root "dist\msi-stage$Suffix" }
 if (-not $OutDir) { $OutDir = Join-Path $Root "dist" }
 
@@ -49,7 +49,7 @@ if ($Ui -eq "rust") { $Required = $Required | Where-Object { $_ -ne "resources.n
 foreach ($f in $Required) {
     $p = Join-Path $StageDir $f
     if (-not (Test-Path $p)) {
-        throw "Missing staging file: $p`nRun: make msi-stage"
+        throw "Missing staging file: $p`nRun: make msi-stage UI=$Ui"
     }
 }
 
@@ -61,8 +61,10 @@ if ($Ui -eq "rust") {
     $have = [version]::new($info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart, $info.FilePrivatePart)
     $want = [version]((($Version -replace '[^0-9.].*$', '') + ".0.0").Split(".")[0..3] -join ".")
     if ($have -lt $want) {
-        throw "A janela tem FileVersion $have e precisa de $want ou maior: sem isso, atualizar apagaria a janela. Rode de novo: make msi-stage UI=rust"
+        throw "A janela tem FileVersion $have e precisa de $want ou maior: sem isso, atualizar apagaria a janela. Rode de novo: make msi-stage"
     }
+} else {
+    Write-Warning "Este MSI não serve para voltar da janela em Rust para a Neutralino: ela tem a versão 0.1.0.0, e o Windows ficaria sem janela nenhuma."
 }
 
 # Copy stage next to wxs so Source paths msi-stage\... resolve

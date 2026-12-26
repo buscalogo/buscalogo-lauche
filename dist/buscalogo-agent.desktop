@@ -6,4 +6,4 @@ Exec=/opt/buscalogo/launch.sh
 Icon=/opt/buscalogo/buscalogo-agent.png
 Terminal=false
 Categories=Network;System;
-StartupWMClass=buscalogo-agent
+StartupWMClass=com.buscalogo.agent.ui

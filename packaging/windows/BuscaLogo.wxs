@@ -5,7 +5,7 @@
   Staging: make msi-stage
 -->
 <?ifndef Ui ?>
-<?define Ui = "neutralino" ?>
+<?define Ui = "rust" ?>
 <?endif?>
 <?if $(var.Ui) = "rust" ?>
 <?define UiDescription = "Painel BuscaLogo" ?>

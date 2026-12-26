@@ -24,21 +24,21 @@ GOOS=windows GOARCH=amd64 go build -ldflags "$(make -s -f Makefile -n build 2>/d
 3. Dados em `%USERPROFILE%\.buscalogo\` (ou `BUSCALOGO_HOME`).
 4. Painel: http://127.0.0.1:9970
 
-## Desktop Neutralino (janela + bandeja)
+## Janela + bandeja
 
-No Linux (com `neu` instalado: `npm i -g @neutralinojs/neu`):
+No Linux, com o Rust, o alvo `x86_64-pc-windows-gnu` e o `mingw-w64`:
 
 ```bash
 make desktop-build-windows
 # → dist/buscalogo-agent-win/  e  dist/buscalogo-agent-win-amd64.zip
 ```
 
-No PC Windows, descompacte e rode `buscalogo-agent.exe` (shell Neutralino). Ele inicia `buscalogo-agentd.exe` e abre o painel. **Admin** na 1ª vez.
+No PC Windows, descompacte e rode `buscalogo-agent.exe` (a janela). Ele inicia `buscalogo-agentd.exe` e abre o painel. **Admin** na 1ª vez.
 
 ## Instalador MSI (serviço Windows)
 
 ```bash
-# No Linux: gera staging (Agent + Neutralino + wintun)
+# No Linux: gera staging (Agent + janela + wintun)
 make msi-stage
 # → dist/msi-stage/
 ```
@@ -52,12 +52,11 @@ No **Windows** (WiX Toolset v4/v5: `winget install WiXToolset.WiX`):
 
 Ou no GitHub: tag `v*` → Actions Release publica `BuscaLogoAgent-<versão>-amd64.msi` junto com o `.deb`.
 
-O MSI instala em `C:\Program Files\BuscaLogo\`, cria o serviço **BuscaLogoAgent** (`buscalogo-agentd.exe --service`), dados em `%ProgramData%\BuscaLogo`, e atalhos:
+O MSI instala em `C:\Program Files\BuscaLogo\`, cria o serviço **BuscaLogoAgent** (`buscalogo-agentd.exe --service`), dados em `%ProgramData%\BuscaLogo`, e um atalho:
 
 | Atalho | Função |
 |--------|--------|
-| BuscaLogo Agent | Neutralino (painel); não para o serviço ao fechar |
-| BuscaLogo Agent (bandeja) | `buscalogo-agentd.exe --tray-ui` |
+| BuscaLogo Agent | A janela, que já traz o ícone perto do relógio; não para o serviço ao fechar |
 
 Detalhes e checklist: [packaging/windows/README.md](../packaging/windows/README.md).
 
@@ -84,5 +83,5 @@ Detalhes e checklist: [packaging/windows/README.md](../packaging/windows/README.
 ```bash
 make build          # Agent Linux
 make deb            # pacote .deb
-make desktop-build  # Neutralino Linux
+make desktop-rust   # janela Linux
 ```

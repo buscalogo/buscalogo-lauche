@@ -33,16 +33,16 @@ assets/windows/wintun.dll
 # --- Pacotes de distribuição (make dist / make deb) ---
 dist/buscalogo-agent/
 dist/buscalogo-agent-win/
-dist/buscalogo-agent-win-rust/
+dist/buscalogo-agent-win-neutralino/
 dist/buscalogo-dns/
 dist/buscalogo-dns-windows/
 dist/cache/
 dist/dns-canal/
 *.syso
 dist/msi-stage/
-dist/msi-stage-rust/
+dist/msi-stage-neutralino/
 dist/deb/
-dist/deb-rust/
+dist/deb-neutralino/
 dist/janela-rust/
 dist/deb-registry-*/
 dist/deb-agent-server-*/

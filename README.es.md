@@ -15,14 +15,14 @@ Daemon local de la red de búsqueda descentralizada [BuscaLogo](https://buscalog
 | **Búsqueda P2P** | Consulta otros Agents vía signaling |
 | **Cuenta** | Registro/login local; scrapes firmados con ed25519 |
 | **Panel web** | UI de control en `http://127.0.0.1:9970` |
-| **Escritorio** | Shell Neutralino + bandeja del sistema |
+| **Escritorio** | Ventana nativa (Rust) + bandeja del sistema |
 | **Extensión** | Chip de estado en Chrome/Firefox + sugerir indexación |
 
 ## Requisitos
 
 - **Linux** amd64 (objetivo principal; `.deb` para Ubuntu 22.04+ / Debian 12+)
 - **Go** 1.26+ (para compilar)
-- Para escritorio: Node.js + [`@neutralinojs/neu`](https://neutralino.js.org/)
+- Para escritorio: [Rust](https://rustup.rs) (la versión está en `desktop/buscalogo-agent-rs/rust-toolchain.toml`) e ImageMagick
 
 ## Inicio rápido
 
@@ -47,16 +47,15 @@ make run            # compila y ejecuta
 # Tarball portable
 make dist
 
-# Paquete completo (agent + escritorio Neutralino + extensiones)
+# Paquete completo (agent + ventana + extensiones)
 make deb
 ```
 
-### Escritorio (Neutralino)
+### Escritorio
 
 ```bash
-npm install -g @neutralinojs/neu
-make desktop-run      # desarrollo
-make desktop-build    # bundle de producción
+cd desktop/buscalogo-agent-rs
+cargo run --release
 ```
 
 Ver [desktop/buscalogo-desktop/README.md](desktop/buscalogo-desktop/README.md).
@@ -85,7 +84,7 @@ Los scrapes se firman con tu clave ed25519 para atribuir autoría en la red.
                           |
                  API HTTP  127.0.0.1:9970
                           |
-              Panel web / ventana Neutralino
+              Panel web / ventana de escritorio
                           |
                     Extensión del navegador
 ```
@@ -109,7 +108,7 @@ Flags:
 
 ```bash
 buscalogo-agent            # con bandeja (si está disponible)
-buscalogo-agent --no-tray  # headless (usado por Neutralino)
+buscalogo-agent --no-tray  # headless (usado por la ventana)
 ```
 
 ## Extensión del navegador
@@ -129,7 +128,7 @@ Chrome Web Store: [BuscaLogo Agent](https://chromewebstore.google.com/detail/bus
 cmd/agent/           Entrada del Agent
 internal/            API, cuenta, scraper, CouchDB, P2P, DNS, Yggdrasil, updates…
 frontend/            Panel web embebido (go:embed)
-desktop/             Shell de escritorio Neutralino
+desktop/             Ventana de escritorio (Rust); la anterior es Neutralino
 extension/           Extensiones del navegador
 assets/              Binarios (Yggdrasil, CoreDNS, CouchDB)
 sites/               Ejemplos de sitios .bl

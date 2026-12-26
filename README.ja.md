@@ -15,14 +15,14 @@
 | **P2P 検索** | シグナリング経由で他 Agent に問い合わせ |
 | **アカウント** | ローカル登録／ログイン；ed25519 でスクレイプ署名 |
 | **Web パネル** | `http://127.0.0.1:9970` の管理 UI |
-| **デスクトップ** | Neutralino シェル + システムトレイ |
+| **デスクトップ** | ネイティブウィンドウ（Rust）+ システムトレイ |
 | **拡張機能** | Chrome/Firefox のステータス表示 + 索引提案 |
 
 ## 要件
 
 - **Linux** amd64（主な対象；Ubuntu 22.04+ / Debian 12+ 向け `.deb`）
 - **Go** 1.26+（ソースからビルドする場合）
-- デスクトップビルド: Node.js + [`@neutralinojs/neu`](https://neutralino.js.org/)
+- デスクトップビルド: [Rust](https://rustup.rs)（バージョンは `desktop/buscalogo-agent-rs/rust-toolchain.toml`）と ImageMagick
 
 ## クイックスタート
 
@@ -47,16 +47,15 @@ make run            # ビルドして実行
 # ポータブル tarball
 make dist
 
-# フルパッケージ（Agent + Neutralino デスクトップ + 拡張機能）
+# フルパッケージ（Agent + デスクトップウィンドウ + 拡張機能）
 make deb
 ```
 
-### デスクトップ（Neutralino）
+### デスクトップ
 
 ```bash
-npm install -g @neutralinojs/neu
-make desktop-run      # 開発
-make desktop-build    # 本番バンドル
+cd desktop/buscalogo-agent-rs
+cargo run --release
 ```
 
 詳細は [desktop/buscalogo-desktop/README.md](desktop/buscalogo-desktop/README.md)。
@@ -85,7 +84,7 @@ make desktop-build    # 本番バンドル
                           |
                  HTTP API  127.0.0.1:9970
                           |
-              Web パネル / Neutralino ウィンドウ
+              Web パネル / デスクトップウィンドウ
                           |
                     ブラウザ拡張機能
 ```
@@ -109,7 +108,7 @@ make desktop-build    # 本番バンドル
 
 ```bash
 buscalogo-agent            # システムトレイ付き（利用可能な場合）
-buscalogo-agent --no-tray  # ヘッドレス（Neutralino が使用）
+buscalogo-agent --no-tray  # ヘッドレス（ウィンドウが使用）
 ```
 
 ## ブラウザ拡張機能
@@ -129,7 +128,7 @@ Chrome Web Store: [BuscaLogo Agent](https://chromewebstore.google.com/detail/bus
 cmd/agent/           Agent エントリポイント
 internal/            API、アカウント、スクレイパー、CouchDB、P2P、DNS、Yggdrasil、更新…
 frontend/            埋め込み Web パネル（go:embed）
-desktop/             Neutralino デスクトップシェル
+desktop/             デスクトップウィンドウ（Rust）。旧版は Neutralino
 extension/           ブラウザ拡張機能
 assets/              同梱／取得バイナリ（Yggdrasil、CoreDNS、CouchDB）
 sites/               .bl サイト設定の例

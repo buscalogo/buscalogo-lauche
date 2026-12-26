@@ -15,7 +15,53 @@ permissions:
   contents: write
 
 jobs:
+  # A janela do Agent, para Linux e Windows. No Ubuntu 22.04 de propósito: compilada em um
+  # sistema mais novo, ela pode não abrir no 22.04 e no Debian 12, que o pacote promete atender
+  # (scripts/confere-janela-linux.sh confere). O GitHub desliga esta máquina em 17/04/2027, com
+  # falhas programadas a partir de 23/03/2027.
+  janela:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        run: |
+          if [ -n "${{ github.event.inputs.version }}" ]; then
+            V="${{ github.event.inputs.version }}"
+          elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            V="${GITHUB_REF_NAME#v}"
+          else
+            V="$(tr -d ' \n' < VERSION)"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "Using VERSION=$V"
+
+      - name: Rust e MinGW
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc make python3 binutils gcc-mingw-w64-x86-64
+          # A versão do Rust é a de desktop/buscalogo-agent-rs/rust-toolchain.toml.
+          cd desktop/buscalogo-agent-rs
+          rustup toolchain install
+          rustup target add x86_64-pc-windows-gnu
+
+      - name: Compilar a janela
+        run: |
+          make desktop-rust desktop-rust-windows VERSION=${{ steps.ver.outputs.version }}
+          mkdir janela
+          cp desktop/buscalogo-agent-rs/target/release/buscalogo-agent-ui janela/
+          cp desktop/buscalogo-agent-rs/target/x86_64-pc-windows-gnu/release/buscalogo-agent-ui.exe janela/
+          ls -l janela
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: janela
+          path: janela/
+          if-no-files-found: error
+
   build-linux:
+    needs: janela
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.ver.outputs.version }}
@@ -26,18 +72,18 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
       - name: Install build deps
         run: |
           sudo apt-get update
           sudo apt-get install -y fakeroot dpkg-dev curl imagemagick zip
-          npm install -g @neutralinojs/neu
 
-      - name: Neutralino client (neutralino.js não está no git)
-        run: cd desktop/buscalogo-desktop && neu update
+      - uses: actions/download-artifact@v4
+        with:
+          name: janela
+          path: janela
+
+      - name: Colocar a janela onde o make a procura
+        run: install -D -m 755 janela/buscalogo-agent-ui desktop/buscalogo-agent-rs/target/release/buscalogo-agent-ui
 
       - name: Resolve version
         id: ver
@@ -59,7 +105,10 @@ jobs:
         run: |
           test -f extension/chrome/manifest.json
           test -f extension/firefox/manifest.json
-          make assets assets-couchdb deb VERSION=${{ steps.ver.outputs.version }}
+          make assets assets-couchdb deb RUST_PRONTA=1 VERSION=${{ steps.ver.outputs.version }}
+          # A janela é a que foi compilada antes, e não sobrou nada da antiga.
+          dpkg-deb --fsys-tarfile dist/buscalogo-agent_${{ steps.ver.outputs.version }}_amd64.deb | tar -xO ./opt/buscalogo/buscalogo-agent | cmp - janela/buscalogo-agent-ui
+          if dpkg-deb -c dist/buscalogo-agent_${{ steps.ver.outputs.version }}_amd64.deb | grep resources.neu; then exit 1; fi
           dpkg-deb -c dist/buscalogo-agent_${{ steps.ver.outputs.version }}_amd64.deb | grep 'extension/chrome/manifest.json'
           dpkg-deb -c dist/buscalogo-agent_${{ steps.ver.outputs.version }}_amd64.deb | grep 'extension/firefox/manifest.json'
           make deb-agent-server VERSION=${{ steps.ver.outputs.version }}
@@ -189,6 +238,7 @@ jobs:
             dist/buscalogo-agent-${{ steps.ver.outputs.version }}-firefox.zip
 
   build-windows-msi:
+    needs: janela
     runs-on: windows-latest
     outputs:
       version: ${{ steps.ver.outputs.version }}
@@ -198,10 +248,6 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
 
       - uses: actions/setup-dotnet@v4
         with:
@@ -221,10 +267,9 @@ jobs:
           echo "version=$V" >> "$GITHUB_OUTPUT"
           echo "Using VERSION=$V"
 
-      - name: Install Neutralino + WiX
+      - name: Install WiX
         shell: bash
         run: |
-          npm install -g @neutralinojs/neu
           dotnet tool install --global wix --version 5.0.2
           echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
 
@@ -248,11 +293,12 @@ jobs:
           Copy-Item assets/icons/logo.png "$icons/systrayIcon.png" -Force
           Copy-Item "$icons/systrayIcon.png" "desktop/buscalogo-desktop/trayIcon.png" -Force
 
-      - name: Neutralino update
-        shell: bash
-        run: cd desktop/buscalogo-desktop && neu update
+      - uses: actions/download-artifact@v4
+        with:
+          name: janela
+          path: janela
 
-      - name: Build agent Windows + Neutralino shell
+      - name: Build agent Windows + MSI staging
         shell: bash
         run: |
           VERSION="${{ steps.ver.outputs.version }}"
@@ -260,11 +306,8 @@ jobs:
           LDFLAGS="-X buscalogo-agent/internal/version.Version=${VERSION} -X buscalogo-agent/internal/version.Commit=${SHORT_SHA}"
           mkdir -p dist
           GOOS=windows GOARCH=amd64 go build -ldflags "$LDFLAGS" -o dist/buscalogo-agent.exe ./cmd/agent
-          cp -f dist/buscalogo-agent.exe desktop/buscalogo-desktop/buscalogo-agentd.exe
-          (cd desktop/buscalogo-desktop && neu build --release)
           mkdir -p dist/msi-stage
-          cp -f desktop/buscalogo-desktop/dist/buscalogo-agent/buscalogo-agent-win_x64.exe dist/msi-stage/buscalogo-agent.exe
-          cp -f desktop/buscalogo-desktop/dist/buscalogo-agent/resources.neu dist/msi-stage/
+          cp -f janela/buscalogo-agent-ui.exe dist/msi-stage/buscalogo-agent.exe
           cp -f dist/buscalogo-agent.exe dist/msi-stage/buscalogo-agentd.exe
           cp -f desktop/buscalogo-desktop/resources/icons/systrayIcon.png dist/msi-stage/trayIcon.png
           cp -f assets/windows/wintun.dll dist/msi-stage/wintun.dll

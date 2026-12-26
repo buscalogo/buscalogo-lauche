@@ -15,20 +15,20 @@ Daemon local da rede de busca descentralizada [BuscaLogo](https://buscalogo.com)
 | **Busca P2P** | Consulta outros Agents via signaling |
 | **Conta** | Cadastro/login local; scrapes assinados com ed25519 |
 | **Painel web** | UI de controle em `http://127.0.0.1:9970` |
-| **Desktop** | Shell Neutralino + bandeja do sistema |
+| **Desktop** | Janela nativa (Rust) + bandeja do sistema |
 | **Extensão** | Chip de status no Chrome/Firefox + sugerir indexação |
 
 ## Requisitos
 
 - **Linux** amd64 (alvo principal; `.deb` para Ubuntu 22.04+ / Debian 12+)
 - **Go** 1.26+ (para compilar)
-- Para desktop: Node.js + [`@neutralinojs/neu`](https://neutralino.js.org/)
+- Para desktop: [Rust](https://rustup.rs) (a versão está em `desktop/buscalogo-agent-rs/rust-toolchain.toml`) e ImageMagick. O `.deb` tem de ser gerado no Ubuntu 22.04 ou em um sistema com glibc mais antiga
 
 ## Início rápido
 
 ### Instalar com `.deb`
 
-**Desktop** (UI Neutralino + bandeja):
+**Desktop** (janela nativa + bandeja; Ubuntu 22.04, Debian 12 ou mais novo):
 
 ```bash
 sudo dpkg -i buscalogo-agent_*_amd64.deb
@@ -70,20 +70,21 @@ make run            # compila e executa
 # Tarball portátil
 make dist
 
-# Pacote completo (agent + desktop Neutralino + extensões)
+# Pacote completo (agent + janela + extensões)
 make deb
 
-# Pacote servidor headless (systemd, sem Neutralino)
+# Pacote servidor headless (systemd, sem janela)
 make deb-agent-server
 ```
 
-### Desktop (Neutralino)
+### Janela do desktop
 
 ```bash
-npm install -g @neutralinojs/neu
-make desktop-run      # desenvolvimento
-make desktop-build    # bundle de produção
+cd desktop/buscalogo-agent-rs
+cargo run --release
 ```
+
+A janela anterior (Neutralino) continua disponível com `make deb UI=neutralino`, e precisa de `npm install -g @neutralinojs/neu`.
 
 Veja [desktop/buscalogo-desktop/README.md](desktop/buscalogo-desktop/README.md).
 
@@ -156,7 +157,7 @@ Os scrapes são assinados com sua chave ed25519 para atribuição de autoria na 
                           |
                  API HTTP  127.0.0.1:9970
                           |
-              Painel web / janela Neutralino
+              Painel web / janela do desktop
                           |
                     Extensão do navegador
 ```
@@ -180,7 +181,7 @@ Flags:
 
 ```bash
 buscalogo-agent            # com bandeja (quando disponível)
-buscalogo-agent --no-tray  # headless (usado pelo Neutralino)
+buscalogo-agent --no-tray  # headless (usado pela janela)
 ```
 
 ## Extensão do navegador
@@ -200,7 +201,7 @@ Chrome Web Store: [BuscaLogo Agent](https://chromewebstore.google.com/detail/bus
 cmd/agent/           Entrada do Agent
 internal/            API, conta, scraper, CouchDB, P2P, DNS, Yggdrasil, updates…
 frontend/            Painel web embutido (go:embed)
-desktop/             Shell desktop Neutralino
+desktop/             Janela: buscalogo-agent-rs (Rust); buscalogo-desktop (Neutralino, ainda usada pelo BuscaLogo DNS)
 extension/           Extensões do navegador
 assets/              Binários (Yggdrasil, CoreDNS, CouchDB)
 sites/               Exemplos de sites .bl / .lo

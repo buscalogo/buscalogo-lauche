@@ -2,7 +2,7 @@
 # Monta o MSI do Agent em um Windows da rede, por ssh, sem passar pelo GitHub.
 #
 # Uso:
-#   scripts/monta-msi-na-vm.sh usuario@windows [rust|neutralino]
+#   scripts/monta-msi-na-vm.sh usuario@windows [rust|neutralino]     (rust é o padrão)
 #   VERSION=0.1.40 scripts/monta-msi-na-vm.sh usuario@windows rust
 #   PRONTO=1 ...     usa o dist/msi-stage que já existe, sem rodar o make
 #
@@ -22,8 +22,8 @@ versao=${VERSION:-$(tr -d ' \n' < VERSION)}
 [ -n "$maquina" ] || { sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p}' "$0"; exit 1; }
 [[ $versao =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "!! versão inválida: $versao" >&2; exit 1; }
 case $ui in
-  rust) sufixo=-rust ;;
-  neutralino) sufixo= ;;
+  rust) sufixo= ;;
+  neutralino) sufixo=-neutralino ;;
   *) echo "!! janela desconhecida: $ui (use rust ou neutralino)" >&2; exit 1 ;;
 esac
 

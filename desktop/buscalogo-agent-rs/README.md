@@ -88,14 +88,16 @@ cargo build --release --target x86_64-pc-windows-gnu   # precisa do mingw-w64
 
 ## Pacotes com esta janela
 
-Os pacotes de sempre continuam com a janela Neutralino. Para experimentar esta no lugar dela:
+É a janela padrão dos pacotes do Agent:
 
 ```bash
-make deb UI=rust         # dist/buscalogo-agent_VERSÃO_amd64-rust.deb
-make msi-stage UI=rust   # dist/msi-stage-rust/; no Windows: build.ps1 -Ui rust
+make deb                       # dist/buscalogo-agent_VERSÃO_amd64.deb
+make msi-stage                 # dist/msi-stage/; no Windows: build.ps1
+make deb UI=neutralino         # a janela antiga: dist/buscalogo-agent_VERSÃO_amd64-neutralino.deb
 ```
 
 O programa entra com o mesmo nome (`buscalogo-agent`), o mesmo `launch.sh` e o mesmo atalho. Não há
 `resources.neu` nem dependência de WebKit. O `.deb` pede glibc 2.35 (Ubuntu 22.04, Debian 12) porque
-a janela é compilada no computador que gera o pacote: gere-o em um sistema com glibc 2.35 ou anterior
-se ela tiver de abrir em sistemas mais antigos.
+a janela é compilada no computador que gera o pacote, e `scripts/confere-janela-linux.sh` recusa uma
+que exija mais. O release a compila à parte, em um Ubuntu 22.04, e a entrega pronta aos outros passos
+(`RUST_PRONTA=1`).

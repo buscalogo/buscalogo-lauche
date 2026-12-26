@@ -95,25 +95,29 @@ dist: build
 	@cd dist && tar -czf $(APP)-linux-amd64.tar.gz $(APP)
 	@echo ">> Distribuição portátil: dist/$(APP)-linux-amd64.tar.gz"
 
-# Janela que vai nos pacotes do Agent (deb e msi-stage): neutralino (padrão) ou rust.
-# Com UI=rust o resultado fica em arquivos e pastas à parte:
-#   make deb UI=rust        → dist/buscalogo-agent_VERSÃO_amd64-rust.deb
-#   make msi-stage UI=rust  → dist/msi-stage-rust/
-# O "-rust" no fim do nome também impede a atualização automática de pegar esse pacote.
-UI ?= neutralino
+# Janela que vai nos pacotes do Agent (deb e msi-stage): rust (padrão) ou neutralino, a antiga.
+# Com UI=neutralino o resultado fica em arquivos e pastas à parte:
+#   make deb UI=neutralino        → dist/buscalogo-agent_VERSÃO_amd64-neutralino.deb
+#   make msi-stage UI=neutralino  → dist/msi-stage-neutralino/
+# O "-neutralino" no fim do nome também impede a atualização automática de pegar esse pacote.
+UI ?= rust
 RUST_DIR := desktop/buscalogo-agent-rs
 RUST_WIN := x86_64-pc-windows-gnu
 CARGO ?= cargo
+# O release compila a janela em outra máquina: com RUST_PRONTA=1 os dois arquivos abaixo já existem.
+RUST_PRONTA ?=
+RUST_EXE := $(RUST_DIR)/target/release/buscalogo-agent-ui
+RUST_WIN_EXE := $(RUST_DIR)/target/$(RUST_WIN)/release/buscalogo-agent-ui.exe
 
 ifeq ($(UI),rust)
 UI_DEPS := desktop-rust
 UI_WIN_DEPS := desktop-rust-windows
-UI_SUFFIX := -rust
+UI_SUFFIX :=
 UI_NAME := Rust
 
 define copia-janela-windows
 @mkdir -p $(WIN_DIR)
-@cp -f $(RUST_DIR)/target/$(RUST_WIN)/release/buscalogo-agent-ui.exe $(WIN_DIR)/buscalogo-agent.exe
+@cp -f $(RUST_WIN_EXE) $(WIN_DIR)/buscalogo-agent.exe
 endef
 
 define copia-recursos-msi
@@ -123,20 +127,15 @@ define prepara-janela
 endef
 
 define copia-janela
-@cp $(RUST_DIR)/target/release/buscalogo-agent-ui $(DEB_DIR)/opt/buscalogo/buscalogo-agent
+@cp $(RUST_EXE) $(DEB_DIR)/opt/buscalogo/buscalogo-agent
 endef
 
-# Sem WebView: mudam as dependências e o nome com que o sistema reconhece a janela.
 define ajusta-pacote
-@sed -i -e 's/^Depends: .*/Depends: libc6 (>= 2.35), libdbus-1-3, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libgl1, libegl1, libxrender1, libwayland-client0, libwayland-egl1, libnss3-tools, xdg-utils\nRecommends: xdg-desktop-portal | zenity/' \
-	-e 's/(Neutralinojs)/(Rust)/' $(DEB_DIR)/DEBIAN/control
-@sed -i 's/^StartupWMClass=.*/StartupWMClass=com.buscalogo.agent.ui/' \
-	$(DEB_DIR)/usr/share/applications/buscalogo-agent.desktop $(DEB_DIR)/etc/xdg/autostart/buscalogo-agent.desktop
 endef
 else ifeq ($(UI),neutralino)
 UI_DEPS := desktop-neutralino
 UI_WIN_DEPS := desktop-neutralino
-UI_SUFFIX :=
+UI_SUFFIX := -neutralino
 UI_NAME := Neutralino
 
 define copia-janela-windows
@@ -164,10 +163,15 @@ define copia-janela
 @cp $(DESKTOP_DIR)/dist/buscalogo-agent/resources.neu $(DEB_DIR)/opt/buscalogo/
 endef
 
+# Com WebView: mudam as dependências e o nome com que o sistema reconhece a janela.
 define ajusta-pacote
+@sed -i -e '/^Recommends: /d' -e 's/^Depends: .*/Depends: libappindicator3-1 | libayatana-appindicator3-1, libgtk-3-0, libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37, libnss3-tools/' \
+	-e 's/interface desktop nativa\./interface desktop (Neutralinojs)./' $(DEB_DIR)/DEBIAN/control
+@sed -i 's/^StartupWMClass=.*/StartupWMClass=buscalogo-agent/' \
+	$(DEB_DIR)/usr/share/applications/buscalogo-agent.desktop $(DEB_DIR)/etc/xdg/autostart/buscalogo-agent.desktop
 endef
 else
-$(error UI=$(UI) não existe: use UI=neutralino ou UI=rust)
+$(error UI=$(UI) não existe: use UI=rust ou UI=neutralino)
 endif
 
 DEB_DIR := dist/deb$(UI_SUFFIX)
@@ -176,12 +180,13 @@ MSI_DIR := dist/msi-stage$(UI_SUFFIX)
 DEB_FILE = $(APP)_$(VERSION)_amd64$(UI_SUFFIX).deb
 
 desktop-rust:
-	cd $(RUST_DIR) && $(CARGO) build --release --locked
+	$(if $(RUST_PRONTA),@echo ">> Janela já compilada",cd $(RUST_DIR) && $(CARGO) build --release --locked)
+	@./scripts/confere-janela-linux.sh $(RUST_EXE)
 
 desktop-rust-windows:
 	@# O instalador só troca a janela por uma de versão maior: a Neutralino tem 0.1.0.0, e sem versão não entraria.
-	cd $(RUST_DIR) && BUSCALOGO_VERSION=$(VERSION) $(CARGO) build --release --locked --target $(RUST_WIN)
-	@python3 scripts/confere-versao-exe.py $(RUST_DIR)/target/$(RUST_WIN)/release/buscalogo-agent-ui.exe $(VERSION)
+	$(if $(RUST_PRONTA),@echo ">> Janela já compilada",cd $(RUST_DIR) && BUSCALOGO_VERSION=$(VERSION) $(CARGO) build --release --locked --target $(RUST_WIN))
+	@python3 scripts/confere-versao-exe.py $(RUST_WIN_EXE) $(VERSION)
 
 deb: build desktop-icons $(UI_DEPS)
 	$(require-extensions)
@@ -230,7 +235,7 @@ deb-registry:
 	@chmod +x scripts/package-registry-deb.sh
 	@VERSION=$(VERSION) ARCH=$(or $(ARCH),amd64) ./scripts/package-registry-deb.sh
 
-# .deb do Agent headless (systemd, sem Neutralino). amd64.
+# .deb do Agent headless (systemd, sem janela). amd64.
 deb-agent-server: build
 	$(require-extensions)
 	@chmod +x scripts/package-agent-server-deb.sh
@@ -341,8 +346,8 @@ desktop-build: build desktop-icons desktop-neutralino
 	@cp -f $(DESKTOP_DIR)/resources/icons/systrayIcon.png $(DESKTOP_DIR)/dist/buscalogo-agent/trayIcon.png
 	@echo ">> Desktop: $(DESKTOP_DIR)/dist/buscalogo-agent/"
 
-# Pacote Neutralino + Agent Windows (cross-compile Linux → win_x64).
-# Requer neu (npm i -g @neutralinojs/neu) e assets/windows (make build-windows).
+# Janela + Agent Windows, compilados no Linux. Requer o alvo $(RUST_WIN) do Rust e o
+# mingw-w64 (com UI=neutralino, o neu) e assets/windows (make build-windows).
 desktop-build-windows: build-windows desktop-icons $(UI_WIN_DEPS)
 	@cp -f dist/$(APP).exe $(DESKTOP_DIR)/$(DAEMON_BIN).exe
 	$(copia-janela-windows)

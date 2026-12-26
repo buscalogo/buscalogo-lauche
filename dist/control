@@ -3,13 +3,14 @@ Version: 0.1.0
 Section: net
 Priority: optional
 Architecture: amd64
-Depends: libappindicator3-1 | libayatana-appindicator3-1, libgtk-3-0, libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37, libnss3-tools
+Depends: libc6 (>= 2.35), libdbus-1-3, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libgl1, libegl1, libxrender1, libwayland-client0, libwayland-egl1, libnss3-tools, xdg-utils
+Recommends: xdg-desktop-portal | zenity
 Conflicts: buscalogo-agent-server
 Maintainer: BuscaLogo <contato@buscalogo.com>
 Description: BuscaLogo Agent
  Agente local para hospedagem de sites .bl, DNS CoreDNS,
  Yggdrasil, CouchDB, scraper e painel de gerenciamento.
- Inclui interface desktop nativa (Neutralinojs).
+ Inclui interface desktop nativa.
  Instala a CA raiz no SO, no NSS (Firefox Snap/Chrome/Brave via
  certutil) e nos IDEs (Cursor/VS Code/Trae/Node); ativa
  security.enterprise_roots no Firefox para usar a CA do sistema.
