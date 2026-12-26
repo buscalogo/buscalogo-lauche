@@ -69,6 +69,11 @@ pub enum Https {
 }
 
 impl Status {
+    /// No Windows o Agent é um serviço: não pede senha, e não vê os navegadores.
+    pub fn on_windows(&self) -> bool {
+        self.system.platform == "windows"
+    }
+
     pub fn https(&self) -> Https {
         let (Some(web), wanted) = (&self.web, &self.config.web.tls) else { return Https::Working };
         match web.tls_running {

@@ -116,7 +116,8 @@ fn certificates_section(ui: &mut Ui, o: &Overview, all: &Certificates, now: i64,
         }
         return;
     };
-    let sites: Vec<&SiteEntry> = o.status.config.sites.iter().filter(|s| s.enabled).collect();
+    let sites: Vec<&SiteEntry> =
+        o.status.config.sites.iter().filter(|s| s.enabled && !factory(s, c)).collect();
     if sites.is_empty() {
         state(ui, Tone::Quiet, "Nenhum site ligado neste computador");
     } else {
@@ -141,7 +142,7 @@ fn certificates_section(ui: &mut Ui, o: &Overview, all: &Certificates, now: i64,
         more(ui, sites.len());
     }
     // Versões que não informam ficam sem esta parte.
-    if let Some((tone, text, detail)) = trust(c) {
+    if let Some((tone, text, detail)) = trust(c, o.status.on_windows()) {
         rule(ui);
         state(ui, tone, text);
         hint(ui, &detail);
@@ -208,6 +209,12 @@ fn neighbors(mesh: &Mesh) -> Vec<Neighbor<'_>> {
 }
 
 /// O certificado em uso, em uma frase.
+/// O site que todo Agent novo já traz na configuração. Ele não é da pessoa, que
+/// não teria o que fazer com um aviso sobre ele.
+fn factory(site: &SiteEntry, c: &Certificate) -> bool {
+    site.host == "buscalogo.bl" && site.kind == "static" && !c.covers(&site.host)
+}
+
 fn validity(c: &Certificate, now: i64) -> (Tone, String) {
     if c.tls_running == Some(false) {
         return (Tone::Bad, "O acesso com cadeado está parado neste computador".into());

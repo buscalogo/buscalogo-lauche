@@ -259,7 +259,7 @@ mod service {
     pub fn start() -> Result<(), String> {
         match sc("start") {
             0 | ALREADY_RUNNING => Ok(()),
-            DENIED if elevated() => Ok(()),
+            DENIED if elevated() && running_soon() => Ok(()),
             DENIED => Err("Só um administrador deste computador pode iniciar o Agent, e a permissão \
                            não foi dada. Tente de novo e escolha Sim, ou reinicie o computador."
                 .into()),
@@ -272,6 +272,21 @@ mod service {
                 Err("O Windows não conseguiu iniciar o Agent. Reinicie o computador.".into())
             }
         }
+    }
+
+    /// O comando com permissão roda à parte: quem diz se deu certo é o serviço.
+    fn running_soon() -> bool {
+        (0..40).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let mut command = Command::new(program());
+            command.args(["query", NAME]);
+            super::hide_console(&mut command);
+            // Estes nomes não são traduzidos.
+            command.output().is_ok_and(|o| {
+                let text = String::from_utf8_lossy(&o.stdout);
+                text.contains("RUNNING") || text.contains("START_PENDING")
+            })
+        })
     }
 
     /// Pede a permissão de administrador do Windows. `false` se a pessoa negar.

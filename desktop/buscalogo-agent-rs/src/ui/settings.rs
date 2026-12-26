@@ -81,7 +81,7 @@ impl SettingsView {
             ui.add_space(4.0);
             section(ui, "Abrir sites .bl e .lo neste computador", |ui| self.dns(ui, o, service));
             ui.add_space(8.0);
-            section(ui, "Certificado nos navegadores", |ui| self.trust(ui, certificates, service));
+            section(ui, "Certificado nos navegadores", |ui| self.trust(ui, o, certificates, service));
             // No cliente leve, o serviço já inicia sozinho e se atualiza por
             // outro caminho.
             if o.status.profile != "dns" {
@@ -127,7 +127,9 @@ impl SettingsView {
         }
         hint(ui, "Os outros sites da internet abrem normalmente, com ou sem isto.");
         if !on {
-            hint(ui, "O computador pode pedir a senha de administrador, até duas vezes.");
+            if !o.status.on_windows() {
+                hint(ui, "O computador pode pedir a senha de administrador, até duas vezes.");
+            }
             let button = Button::primary("Ativar").loading(busy).disabled(self.blocked());
             if ui.add(button).clicked() {
                 self.start(Setting::Dns(true), service);
@@ -150,11 +152,11 @@ impl SettingsView {
         self.result(ui, |s| matches!(s, Setting::Dns(_)));
     }
 
-    fn trust(&mut self, ui: &mut Ui, certificates: &Certificates, service: &Service) {
+    fn trust(&mut self, ui: &mut Ui, o: &Overview, certificates: &Certificates, service: &Service) {
         muted(ui, "Com o certificado instalado, os sites .bl e .lo abrem com cadeado e sem aviso.");
         let mut done = false;
         match (&certificates.known, certificates.failed) {
-            (Some(c), _) => match trust(c) {
+            (Some(c), _) => match trust(c, o.status.on_windows()) {
                 Some((tone, text, detail)) => {
                     done = tone == Tone::Good;
                     state(ui, tone, text);
@@ -177,14 +179,14 @@ impl SettingsView {
         if ui.add(button.loading(busy).disabled(self.blocked())).clicked() {
             self.start(Setting::Trust, service);
         }
-        if busy {
+        if busy && !o.status.on_windows() {
             hint(ui, "Se o computador pedir a senha de administrador, escreva-a na janela que abrir.");
         }
         self.result(ui, |s| s == Setting::Trust);
     }
 
     fn autostart(&mut self, ui: &mut Ui, o: &Overview, service: &Service) {
-        if o.status.system.platform == "windows" {
+        if o.status.on_windows() {
             muted(ui, "No Windows, o Agent instalado é um serviço e já inicia com o computador.");
             return;
         }

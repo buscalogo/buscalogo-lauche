@@ -765,3 +765,45 @@ fn cliente_leve_so_tem_os_ajustes_dele() {
     assert!(t.tem("Abrir sites .bl e .lo"));
     assert!(!t.tem("Iniciar com o computador") && !t.tem("BuscaLogo Agent 0.1.30"));
 }
+
+/// Visto em um Agent 0.1.34 de verdade, no Windows.
+#[test]
+fn no_windows_nao_fala_de_senha_e_confia_no_sistema() {
+    let s = Servidor::novo();
+    s.estado().sistema = "windows";
+    s.estado().dns = false;
+    s.estado().navegadores.clear();
+    let t = ajustes(&s);
+    assert!(t.tem("Desativado:") && !t.tem("senha de administrador"));
+    assert!(t.tem("O computador confia") && t.tem("Edge e Chrome usam a confiança do Windows"));
+    assert!(t.tem("Instalar de novo") && t.tem("é um serviço"));
+}
+
+#[test]
+fn site_de_fabrica_nao_vira_aviso() {
+    let s = Servidor::novo();
+    s.estado().sites =
+        vec![json!({ "host": "buscalogo.bl", "type": "static", "root": "/x", "enabled": true })];
+    let mut t = Tela::nova(&s.url);
+    t.clica("Situação");
+    t.espera("Nenhum site ligado neste computador");
+    assert!(!t.tem("Sem certificado"));
+}
+
+#[test]
+fn aviso_de_sucesso_some_se_a_chave_se_perder() {
+    let s = Servidor::novo();
+    s.estado().conta = false;
+    s.estado().cadastro = None;
+    let mut t = Tela::nova(&s.url);
+    t.clica("Minha conta");
+    t.espera("Criar conta");
+    t.escreve("Nome de usuário", "bia");
+    t.escreve("Senha nova", "senha-da-bia");
+    t.escreve("Repita a senha", "senha-da-bia");
+    t.clica("Criar conta");
+    t.espera("Conta criada.");
+    (s.estado().conta, s.estado().chave) = (false, Some("danificada"));
+    t.espera("A chave da sua conta está danificada");
+    assert!(!t.tem("Conta criada."));
+}

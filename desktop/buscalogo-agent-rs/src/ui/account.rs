@@ -45,7 +45,8 @@ pub struct AccountView {
     exported: bool,
     busy: bool,
     error: Option<String>,
-    done: Option<&'static str>,
+    /// Com a situação da conta que o texto supõe: aberta ou não.
+    done: Option<(bool, &'static str)>,
 }
 
 #[derive(Default)]
@@ -75,12 +76,12 @@ impl AccountView {
                 self.forget(None);
                 self.done = match change {
                     AccountChange::Created => {
-                        Some("Conta criada. Falta guardar a cópia de segurança, logo abaixo.")
+                        Some((true, "Conta criada. Falta guardar a cópia de segurança, logo abaixo."))
                     }
                     AccountChange::Restored => {
-                        Some("Conta recuperada. Use a senha nova daqui para a frente.")
+                        Some((true, "Conta recuperada. Use a senha nova daqui para a frente."))
                     }
-                    AccountChange::SignedOut => Some("Você saiu da conta."),
+                    AccountChange::SignedOut => Some((false, "Você saiu da conta.")),
                     AccountChange::SignedIn => None,
                 };
             }
@@ -116,7 +117,13 @@ impl AccountView {
         let mut out = Output::default();
         page(ui, "conta", |ui| {
             ui.add(Label::new("Minha conta").font(TextRole::LargeTitle));
-            if let Some(text) = self.done {
+            // A conta mudou por outro motivo: o aviso não vale mais.
+            if let (Some((open, _)), Some(a)) = (self.done, account)
+                && (open != a.logged_in || a.key.unusable())
+            {
+                self.done = None;
+            }
+            if let Some((_, text)) = self.done {
                 ui.add(Alert::success(text));
                 ui.add_space(4.0);
             }

@@ -51,6 +51,7 @@ pub struct Estado {
     /// Derruba a conexão desta rota depois de fazer o que foi pedido.
     pub cai_em: Option<&'static str>,
     pub iniciar_sozinho: bool,
+    pub sistema: &'static str,
     pub https: bool,
     pub porta_https: u16,
     /// Pastas em que o certificado foi encontrado.
@@ -109,6 +110,7 @@ impl Servidor {
             fora_ate: None,
             cai_em: None,
             iniciar_sozinho: false,
+            sistema: "linux",
             https: true,
             porta_https: 443,
             navegadores: vec!["/home/ana/.pki/nssdb", "/home/ana/.mozilla/firefox/abc.default"],
@@ -275,7 +277,7 @@ fn responder(e: &mut Estado, p: &Pedido) -> (u16, Value) {
                 "profile": if e.cliente_leve { "dns" } else { "" },
                 "dns_mode": if e.dns { "system" } else { "local" },
                 "services": { "coredns": servico(true), "yggdrasil": servico(true), "couchdb": servico(true) },
-                "system": { "platform": "linux", "uses_buscalogo_dns": e.dns },
+                "system": { "platform": e.sistema, "uses_buscalogo_dns": e.dns },
                 "config": {
                     "api": { "listen": "127.0.0.1:9970" }, "web": { "port": 80, "tls": { "port": 443 } },
                     "couchdb": { "port": 5984, "admin_password": "nao-deve-ser-lida" },
