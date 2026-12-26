@@ -118,8 +118,8 @@ impl AccountView {
         page(ui, "conta", |ui| {
             ui.add(Label::new("Minha conta").font(TextRole::LargeTitle));
             // A conta mudou por outro motivo: o aviso não vale mais.
-            if let (Some((open, _)), Some(a)) = (self.done, account)
-                && (open != a.logged_in || a.key.unusable())
+            if let Some((open, _)) = self.done
+                && account.is_none_or(|a| open != a.logged_in || a.key.unusable())
             {
                 self.done = None;
             }

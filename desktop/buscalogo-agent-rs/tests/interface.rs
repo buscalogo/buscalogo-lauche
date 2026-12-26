@@ -839,3 +839,13 @@ fn quem_precisa_entrar_ve_a_entrada_e_nao_o_cadastro() {
     t.espera("Senha");
     assert!(t.tem("Entrar") && !t.tem("Criar conta") && !t.tem("Repita a senha"));
 }
+
+/// Visto em um Agent de verdade sem internet.
+#[test]
+fn verificacao_que_falhou_nao_vira_versao_mais_recente() {
+    let s = Servidor::novo();
+    s.estado().andamento = "error";
+    let mut t = Tela::nova(&s.url);
+    t.espera("A última verificação de atualizações falhou");
+    assert!(!t.tem("Você está na versão mais recente"));
+}

@@ -140,6 +140,9 @@ fn facts(o: &Overview, config: &Config) -> [Fact; 4] {
     let (tone, detail) = match &o.update {
         None => (Tone::Quiet, "Não foi possível verificar atualizações".to_owned()),
         Some(u) if u.available => (Tone::Attention, format!("A versão {} está disponível", u.latest)),
+        Some(u) if u.state == "error" => {
+            (Tone::Quiet, "A última verificação de atualizações falhou".to_owned())
+        }
         Some(_) => (Tone::Good, "Você está na versão mais recente".to_owned()),
     };
     let version = Fact {
