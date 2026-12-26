@@ -104,3 +104,8 @@ O programa entra com o mesmo nome (`buscalogo-agent`), o mesmo `launch.sh` e o m
 a janela é compilada no computador que gera o pacote, e `scripts/confere-janela-linux.sh` recusa uma
 que exija mais. O release a compila à parte, em um Ubuntu 22.04, e a entrega pronta aos outros passos
 (`RUST_PRONTA=1`).
+
+No Linux é a janela que inicia o Agent. Se ela não abrir (driver de vídeo, biblioteca que falta) ou cair,
+o `launch.sh` inicia o Agent sem ela e avisa a pessoa, com um botão para o painel. O pacote exige antes
+de instalar (`Pre-Depends`) as bibliotecas sem as quais a janela não abre em X11; as do Wayland são só
+recomendadas.
