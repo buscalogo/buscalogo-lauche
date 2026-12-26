@@ -55,3 +55,17 @@ Não é um teste a partir de outro computador da rede.
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 cargo build --release --target x86_64-pc-windows-gnu   # precisa do mingw-w64
 ```
+
+## Pacotes com esta janela
+
+Os pacotes de sempre continuam com a janela Neutralino. Para experimentar esta no lugar dela:
+
+```bash
+make deb UI=rust         # dist/buscalogo-agent_VERSÃO_amd64-rust.deb
+make msi-stage UI=rust   # dist/msi-stage-rust/; no Windows: build.ps1 -Ui rust
+```
+
+O programa entra com o mesmo nome (`buscalogo-agent`), o mesmo `launch.sh` e o mesmo atalho. Não há
+`resources.neu` nem dependência de WebKit. O `.deb` pede glibc 2.35 (Ubuntu 22.04, Debian 12) porque
+a janela é compilada no computador que gera o pacote: gere-o em um sistema com glibc 2.35 ou anterior
+se ela tiver de abrir em sistemas mais antigos.

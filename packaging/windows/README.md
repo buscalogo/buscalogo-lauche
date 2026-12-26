@@ -5,6 +5,7 @@
 ```bash
 make msi-stage
 # → dist/msi-stage/{buscalogo-agentd.exe,buscalogo-agent.exe,resources.neu,trayIcon.png,wintun.dll}
+# Com a janela em Rust: make msi-stage UI=rust, e depois build.ps1 -Ui rust
 ```
 
 ## Windows: gerar MSI
