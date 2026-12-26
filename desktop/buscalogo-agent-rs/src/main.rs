@@ -118,6 +118,8 @@ fn run(base: &str, resume: Option<Resume>, relaunch: Option<Arc<Relaunch>>) -> R
 
     let hidden = resume.is_some_and(|r| r.hidden);
     Shell::new(app, &waker).start_hidden(hidden).run(|lease| {
+        #[cfg(target_os = "linux")]
+        buscalogo_agent_ui::opening::started();
         let options = render::options(lease.peek(ui::App::viewport), lease.peek(ui::App::first_time));
         let window = move |cc: &eframe::CreationContext<'_>| {
             #[cfg(windows)]

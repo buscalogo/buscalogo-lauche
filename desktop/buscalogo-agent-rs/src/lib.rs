@@ -11,6 +11,8 @@ pub mod desktop;
 pub mod domains;
 pub mod identity;
 pub mod memory;
+#[cfg(target_os = "linux")]
+pub mod opening;
 pub mod relaunch;
 pub mod render;
 pub mod secret;

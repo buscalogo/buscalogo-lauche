@@ -6,6 +6,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 
+use buscalogo_agent_ui::opening::{OPENING_ENV, finished, started};
+
 struct Instalado(PathBuf);
 
 impl Instalado {
@@ -14,6 +16,7 @@ impl Instalado {
         let pasta = std::env::temp_dir().join(format!("bl-partida-{nome}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&pasta);
         std::fs::create_dir_all(pasta.join("bin")).unwrap();
+        std::fs::create_dir_all(pasta.join("sessao")).unwrap();
         let i = Self(pasta);
         let original = concat!(env!("CARGO_MANIFEST_DIR"), "/../../dist/buscalogo-agent-launch.sh");
         let texto = std::fs::read_to_string(original).unwrap();
@@ -38,7 +41,14 @@ impl Instalado {
         let atalho = self.0.join("bin/buscalogo-agent");
         std::os::unix::fs::symlink(self.0.join("launch.sh"), &atalho).unwrap();
         let path = format!("{}:/usr/bin:/bin", self.0.join("bin").display());
-        Command::new(atalho).arg("--um").env("PATH", path).current_dir(&self.0).status().unwrap().code()
+        Command::new(atalho)
+            .arg("--um")
+            .env("PATH", path)
+            .env("XDG_RUNTIME_DIR", self.0.join("sessao"))
+            .current_dir(&self.0)
+            .status()
+            .unwrap()
+            .code()
     }
 
     fn le(&self, arquivo: &str) -> String {
@@ -73,15 +83,46 @@ fn janela_que_nao_abre_deixa_o_agent_e_o_aviso() {
         assert_eq!(i.le("agent"), "--no-tray\n");
         assert!(i.le("aviso").contains("O Agent está funcionando sem ela"), "{}", i.le("aviso"));
         assert_eq!(i.le("abriu"), format!("http://127.0.0.1:{porta}\n"), "aceitou abrir o painel");
+        assert_eq!(std::fs::read_dir(i.0.join("sessao")).unwrap().count(), 0, "não deixa arquivos");
     }
+}
+
+/// No fim da sessão a tela some com a janela aberta.
+#[test]
+fn janela_que_abriu_e_morreu_depois_nao_traz_o_agent_de_volta() {
+    let livre = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    for (fim, codigo) in [("exit 1", 1), ("exit 101", 101), ("kill -SEGV $$", 139)] {
+        let i = Instalado::novo("sessao", &format!("rm \"${OPENING_ENV}\"\n{fim}"), livre);
+        assert_eq!(i.abre(), Some(codigo), "{fim}");
+        assert_eq!((i.le("agent"), i.le("aviso")), (String::new(), String::new()), "{fim}");
+        assert_eq!(std::fs::read_dir(i.0.join("sessao")).unwrap().count(), 0, "não deixa arquivos");
+    }
+}
+
+/// O lado da janela no mesmo combinado.
+#[test]
+fn a_janela_marca_que_esta_abrindo_e_que_abriu() {
+    let marca = std::env::temp_dir().join(format!("bl-abrindo-{}", std::process::id()));
+    // SAFETY: nenhum outro teste deste arquivo lê esta variável neste processo.
+    unsafe { std::env::set_var(OPENING_ENV, &marca) };
+    for _ in 0..2 {
+        started();
+        assert!(marca.exists());
+        finished();
+        assert!(!marca.exists());
+    }
+    std::fs::write(&marca, "").unwrap();
+    finished();
+    assert!(marca.exists(), "só a primeira chamada depois de abrir mexe no arquivo");
+    std::fs::remove_file(marca).unwrap();
 }
 
 #[test]
 fn aviso_que_nao_abre_passa_para_o_seguinte() {
     let ouvinte = TcpListener::bind("127.0.0.1:0").unwrap();
     let i = Instalado::novo("aviso", "exit 1", ouvinte.local_addr().unwrap().port());
-    // Sem as bibliotecas do vídeo, o zenity também não abre.
-    i.programa("bin/zenity", "#!/bin/sh\nexit 127\n");
+    // Sem tela, o zenity sai com 1, o mesmo código de quem o fecha se ninguém pedir outro.
+    i.programa("bin/zenity", "#!/bin/sh\n[ $ZENITY_CANCEL$ZENITY_ESC = 1010 ] && exit 1\n");
     i.programa(
         "bin/kdialog",
         &format!("#!/bin/sh\necho \"$@\" > '{}'\nexit 1\n", i.0.join("aviso").display()),
@@ -89,6 +130,16 @@ fn aviso_que_nao_abre_passa_para_o_seguinte() {
     assert_eq!(i.abre(), Some(1));
     assert!(i.le("aviso").contains("O Agent está funcionando sem ela"), "{}", i.le("aviso"));
     assert!(i.le("abriu").is_empty(), "a pessoa só fechou o aviso");
+}
+
+#[test]
+fn fechar_o_zenity_encerra_o_aviso() {
+    let ouvinte = TcpListener::bind("127.0.0.1:0").unwrap();
+    let i = Instalado::novo("fecha", "exit 1", ouvinte.local_addr().unwrap().port());
+    i.programa("bin/zenity", "#!/bin/sh\nexit $ZENITY_ESC\n");
+    i.programa("bin/kdialog", &format!("#!/bin/sh\necho \"$@\" > '{}'\n", i.0.join("aviso").display()));
+    assert_eq!(i.abre(), Some(1));
+    assert_eq!((i.le("aviso"), i.le("abriu")), (String::new(), String::new()));
 }
 
 #[test]

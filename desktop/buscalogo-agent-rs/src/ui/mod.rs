@@ -671,6 +671,10 @@ impl eframe::App for Window {
             fastframe_shell::window::recover_offscreen(ctx, frame);
             // Reaberta pela bandeja, no Windows, ela viria sem o foco.
             ctx.send_viewport_cmd(ViewportCommand::Focus);
+        } else {
+            // O quadro anterior já foi para a tela.
+            #[cfg(target_os = "linux")]
+            crate::opening::finished();
         }
         let app = &mut *self.app;
         let (visible, focused, close) = ctx.input(|i| {
