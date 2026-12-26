@@ -181,6 +181,7 @@ desktop-rust:
 desktop-rust-windows:
 	@# O instalador só troca a janela por uma de versão maior: a Neutralino tem 0.1.0.0, e sem versão não entraria.
 	cd $(RUST_DIR) && BUSCALOGO_VERSION=$(VERSION) $(CARGO) build --release --locked --target $(RUST_WIN)
+	@python3 scripts/confere-versao-exe.py $(RUST_DIR)/target/$(RUST_WIN)/release/buscalogo-agent-ui.exe $(VERSION)
 
 deb: build desktop-icons $(UI_DEPS)
 	$(require-extensions)

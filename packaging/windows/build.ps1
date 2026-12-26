@@ -53,6 +53,18 @@ foreach ($f in $Required) {
     }
 }
 
+# O MSI não troca a janela por uma sem versão ou de versão menor, e ainda apaga a antiga:
+# a pessoa ficaria sem janela depois de atualizar.
+if ($Ui -eq "rust") {
+    $exe = Join-Path $StageDir "buscalogo-agent.exe"
+    $info = (Get-Item $exe).VersionInfo
+    $have = [version]::new($info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart, $info.FilePrivatePart)
+    $want = [version]((($Version -replace '[^0-9.].*$', '') + ".0.0").Split(".")[0..3] -join ".")
+    if ($have -lt $want) {
+        throw "A janela tem FileVersion $have e precisa de $want ou maior: sem isso, atualizar apagaria a janela. Rode de novo: make msi-stage UI=rust"
+    }
+}
+
 # Copy stage next to wxs so Source paths msi-stage\... resolve
 $PackDir = $PSScriptRoot
 $LocalStage = Join-Path $PackDir "msi-stage"

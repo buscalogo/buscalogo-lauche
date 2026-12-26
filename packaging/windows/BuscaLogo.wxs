@@ -118,6 +118,8 @@
           Description="$(var.UiDescription)"
           Target="[INSTALLFOLDER]buscalogo-agent.exe"
           WorkingDirectory="INSTALLFOLDER" />
+      <!-- A janela em Rust já traz o próprio ícone perto do relógio. -->
+      <?if $(var.Ui) != "rust" ?>
       <Shortcut
           Id="ShortcutTray"
           Name="BuscaLogo Agent (bandeja)"
@@ -125,6 +127,7 @@
           Target="[INSTALLFOLDER]buscalogo-agentd.exe"
           Arguments="--tray-ui"
           WorkingDirectory="INSTALLFOLDER" />
+      <?endif?>
       <RemoveFolder Id="RemoveProgramMenu" On="uninstall" />
       <RegistryValue
           Root="HKCU"

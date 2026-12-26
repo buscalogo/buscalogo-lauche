@@ -36,7 +36,7 @@ Teste manual sem tag: Actions → **Release** → **Run workflow** (só sobe art
 | Dados | `%ProgramData%\BuscaLogo` (`BUSCALOGO_HOME` no serviço) |
 | Serviço | `BuscaLogoAgent` → `buscalogo-agentd.exe --service` |
 | Atalho painel | BuscaLogo Agent (Neutralino) |
-| Atalho bandeja | BuscaLogo Agent (bandeja) → `--tray-ui` |
+| Atalho bandeja | BuscaLogo Agent (bandeja) → `--tray-ui` (não existe com `-Ui rust`: a janela já tem o ícone) |
 
 Desinstalação remove Program Files e o serviço; **preserva** ProgramData (upgrade-friendly).
 
