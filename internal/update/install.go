@@ -35,6 +35,10 @@ func PreferAgentServerDeb() bool {
 
 const agentSystemdUnit = "buscalogo-agent.service"
 
+// installLimit cobre escrever a senha e instalar um pacote grande em um disco lento. Se ele
+// vencesse, o pacote seria instalado e o Agent antigo continuaria em execução, sem reiniciar.
+const installLimit = 15 * time.Minute
+
 // InstallDeb instala o .deb com privilégios (pkexec).
 func InstallDeb(buf *logx.Buffer, debPath string) error {
 	if !paths.IsDebInstall() {
@@ -48,7 +52,7 @@ func InstallDeb(buf *logx.Buffer, debPath string) error {
 		return fmt.Errorf("pacote não encontrado: %w", err)
 	}
 	buf.Infof("update", "instalando %s via %s", debPath, script)
-	out, err := system.RunPrivileged(buf, script, debPath)
+	out, err := system.RunPrivilegedFor(buf, installLimit, script, debPath)
 	if err != nil {
 		return fmt.Errorf("instalação: %w (%s)", err, string(out))
 	}
