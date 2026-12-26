@@ -259,7 +259,7 @@ mod tests {
         o.mesh = Some(Mesh {
             reachable: true,
             own: MeshSelf { address: "205::1".into() },
-            peers: vec![MeshPeer { uptime }],
+            peers: vec![MeshPeer { uptime, ..Default::default() }],
         });
         o
     }

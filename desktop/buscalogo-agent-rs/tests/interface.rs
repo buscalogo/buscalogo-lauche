@@ -482,3 +482,72 @@ fn sem_cadastro_e_sem_a_situacao_da_chave_so_cria_a_primeira() {
     t.espera("Já tem uma conta em outro computador?");
     assert!(!t.tem("criar outra conta"));
 }
+
+#[test]
+fn situacao_mostra_rede_certificados_e_versao() {
+    let s = Servidor::novo();
+    s.estado().atualizacao = true;
+    s.estado().certificado = vec!["loja.bl".into(), "*.loja.bl".into()];
+    let site = |host: &str, ligado: bool| json!({ "host": host, "type": "proxy", "upstream": "http://127.0.0.1:1", "enabled": ligado });
+    s.estado().sites = vec![site("loja.bl", true), site("Nova.bl", true), site("parado.bl", false)];
+    let mut t = Tela::nova(&s.url);
+    t.espera("Tudo funcionando");
+    let certificado =
+        |s: &Servidor| s.estado().pedidos.iter().filter(|p| p.caminho == "/api/ca/status").count();
+    assert_eq!(certificado(&s), 0, "a consulta demorada só é feita nesta tela");
+    t.clica("Situação");
+    t.espera("Certificado válido até 31/12/2099");
+    for texto in [
+        ENDERECO,
+        "6 vizinhos conectados",
+        "Conectado há 8 horas, por 3 caminhos",
+        "Sem resposta agora: 1 caminho.",
+        "Tem certificado",
+        "Sem certificado: o navegador vai avisar",
+        "Este computador confia",
+        "A versão 0.1.31 está disponível",
+        "Última verificação há 1 hora.",
+    ] {
+        assert!(t.tem(texto), "{texto}");
+    }
+    assert!(!t.tem("parado.bl"));
+    t.clica("Copiar");
+    t.espera("Copiado");
+    t.0.get_by_role_and_label(egui::accesskit::Role::Button, "Atualizar no painel completo").click();
+    t.0.step();
+    assert_eq!(t.navegador(), Some(format!("{}/", s.url)));
+    assert_eq!(certificado(&s), 1);
+    assert!(s.mudancas().is_empty());
+}
+
+#[test]
+fn situacao_avisa_o_que_falta() {
+    let s = Servidor::novo();
+    s.estado().confianca = false;
+    s.estado().conectado = false;
+    let mut t = Tela::nova(&s.url);
+    t.clica("Situação");
+    t.espera("ainda não confia nos certificados");
+    assert!(t.tem("Nenhum vizinho ainda") && t.tem("Nenhum site ligado"));
+
+    s.estado().sites = vec![
+        json!({ "host": "loja.bl", "type": "proxy", "upstream": "http://127.0.0.1:1", "enabled": true }),
+    ];
+    (s.estado().certificado, s.estado().validade) = (vec!["loja.bl".into()], "2026-01-02T10:00:00Z".into());
+    let mut t = Tela::nova(&s.url);
+    t.clica("Situação");
+    t.espera("O certificado venceu em 02/01/2026");
+    assert!(!t.tem("Tem certificado"));
+    s.estado().sites.clear();
+
+    // Uma versão que não informa a confiança, e uma consulta que falha.
+    for (codigo, corpo, texto) in
+        [(200, r#"{"ready":true}"#, "Nenhum site ligado"), (500, "{}", "Não foi possível conferir")]
+    {
+        s.estado().falhas = vec![("/api/ca/status", codigo, corpo.into())];
+        let mut t = Tela::nova(&s.url);
+        t.clica("Situação");
+        t.espera(texto);
+        assert!(!t.tem("confia nos certificados"));
+    }
+}

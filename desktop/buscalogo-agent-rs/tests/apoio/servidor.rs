@@ -44,6 +44,10 @@ pub struct Estado {
     pub dominios: Vec<Value>,
     pub sites: Vec<Value>,
     pub certificado: Vec<String>,
+    /// Quando o certificado vence.
+    pub validade: String,
+    /// O computador confia nos certificados do BuscaLogo?
+    pub confianca: bool,
     pub pedidos: Vec<Pedido>,
 }
 
@@ -81,6 +85,8 @@ impl Servidor {
             dominios: vec![alheio],
             sites: Vec::new(),
             certificado: Vec::new(),
+            validade: "2099-12-31T10:00:00Z".into(),
+            confianca: true,
             pedidos: Vec::new(),
         }));
         let compartilhado = estado.clone();
@@ -211,8 +217,16 @@ fn responder(e: &mut Estado, p: &Pedido) -> (u16, Value) {
             }),
         ),
         ("GET", "/api/yggdrasil/info") => {
-            let vizinhos: Vec<Value> =
-                (0..7).map(|i| json!({ "uptime": if e.conectado { i } else { 0 } })).collect();
+            let vizinhos: Vec<Value> = (0..9)
+                // Como na rede de verdade: três dos nove caminhos levam ao mesmo vizinho.
+                .map(|i: u64| {
+                    let quem = if i > 6 { 6 } else { i };
+                    json!({
+                        "address": format!("201:aaaa:bbbb::{quem}"),
+                        "uptime": if e.conectado { i * 3700 } else { 0 },
+                    })
+                })
+                .collect();
             (
                 200,
                 json!({ "ok": true, "info": { "reachable": true, "self": { "address": ENDERECO }, "peers": vizinhos } }),
@@ -275,10 +289,23 @@ fn responder(e: &mut Estado, p: &Pedido) -> (u16, Value) {
             (200, json!({ "ok": true, "me": conta(e) }))
         }
         ("GET", "/api/update/status") => {
+            let agora =
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+            let ha_uma_hora = agora.as_millis() as u64 - 3_600_000;
             let nova = if e.atualizacao { "0.1.31" } else { "0.1.30" };
-            (200, json!({ "current": "0.1.30", "latest": nova, "available": e.atualizacao, "state": "idle" }))
+            (
+                200,
+                json!({ "current": "0.1.30", "latest": nova, "available": e.atualizacao, "state": "idle", "last_check": ha_uma_hora }),
+            )
         }
-        ("GET", "/api/ca/status") => (200, json!({ "leaf_ca_signed": true, "leaf_dns": e.certificado })),
+        ("GET", "/api/ca/status") => (
+            200,
+            json!({
+                "leaf_ca_signed": true, "leaf_dns": e.certificado, "leaf_not_after": e.validade,
+                "tls_running": true, "tls_port": 443, "role": "client",
+                "system_trust_installed": e.confianca, "browser_trust_installed": e.confianca,
+            }),
+        ),
         ("GET", "/api/sites") => {
             (200, json!({ "sites": if e.sites.is_empty() { Value::Null } else { json!(sites(e)) } }))
         }

@@ -3,6 +3,8 @@
 //! O `/api/status` traz a configuração inteira, inclusive senhas de serviços
 //! internos. O que não está aqui é descartado na leitura.
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Deserializer};
 
 /// Listas vazias chegam do Go como `null`.
@@ -119,9 +121,13 @@ pub struct Mesh {
 }
 
 impl Mesh {
-    /// Vizinhos com conexão de pé.
+    /// Vizinhos com conexão de pé. O mesmo computador costuma aparecer mais de
+    /// uma vez, por caminhos diferentes.
     pub fn connected(&self) -> usize {
-        self.peers.iter().filter(|p| p.uptime > 0.0).count()
+        let up = self.peers.iter().filter(|p| p.uptime > 0.0);
+        let (known, unknown): (Vec<_>, Vec<_>) = up.partition(|p| !p.address.is_empty());
+        let distinct: HashSet<_> = known.iter().map(|p| &p.address).collect();
+        distinct.len() + unknown.len()
     }
 }
 
@@ -134,6 +140,8 @@ pub struct MeshSelf {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct MeshPeer {
+    pub address: String,
+    /// Segundos de conexão, ou zero sem ela.
     pub uptime: f64,
 }
 
@@ -223,6 +231,8 @@ pub struct Update {
     pub available: bool,
     /// idle, checking, downloading, ready, installing, done ou error.
     pub state: String,
+    /// Milissegundos desde 1970.
+    pub last_check: i64,
 }
 
 /// O registro de um domínio, como a rede o conhece.
@@ -262,6 +272,30 @@ pub struct Certificate {
     pub leaf_ca_signed: bool,
     #[serde(deserialize_with = "nullable")]
     pub leaf_dns: Vec<String>,
+    /// Quando vence, como `2027-03-25T10:00:00Z`.
+    pub leaf_not_after: String,
+    /// O servidor com HTTPS está de pé?
+    pub tls_running: Option<bool>,
+    pub system_trust_installed: Option<bool>,
+    pub browser_trust_installed: Option<bool>,
+    /// O Agent não tem como examinar os navegadores.
+    pub user_trust_external: bool,
+}
+
+impl Certificate {
+    pub fn covers(&self, host: &str) -> bool {
+        let host = host.to_lowercase();
+        let covers = |name: &String| {
+            let name = name.to_lowercase();
+            match name.strip_prefix("*.") {
+                Some(rest) => {
+                    host.split_once('.').is_some_and(|(label, tail)| !label.is_empty() && tail == rest)
+                }
+                None => name == host,
+            }
+        };
+        self.leaf_ca_signed && self.leaf_dns.iter().any(covers)
+    }
 }
 
 #[derive(Deserialize)]

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-use crate::api::models::{Account, Availability, KeyState, Mesh, Status, Update};
+use crate::api::models::{Account, Availability, Certificate, KeyState, Mesh, Status, Update};
 use crate::api::{ApiError, Client};
 use crate::domains::{Portfolio, Sources, Step, answers};
 use crate::secret::{Backup, Password};
@@ -34,6 +34,7 @@ pub enum Event {
     ShowWindow,
     Overview(Result<Box<Overview>, ApiError>),
     Portfolio(Result<Box<Portfolio>, ApiError>),
+    Certificate(Result<Certificate, ApiError>),
     /// A situação de um nome procurado.
     Looked {
         name: String,
@@ -102,6 +103,10 @@ impl Service {
 
     pub fn portfolio(&self) {
         self.background("dominios", |c| Event::Portfolio(portfolio(c).map(Box::new)));
+    }
+
+    pub fn certificate(&self) {
+        self.background("certificado", |c| Event::Certificate(c.certificate()));
     }
 
     pub fn lookup(&self, name: String) {

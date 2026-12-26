@@ -9,6 +9,7 @@ mod domains;
 mod editor;
 mod home;
 mod sidebar;
+mod situation;
 mod theme;
 mod title_bar;
 mod widgets;
@@ -29,6 +30,7 @@ use crate::service::{Event, Overview, Service};
 use account::AccountView;
 use domains::DomainsView;
 use sidebar::Clicked;
+use situation::SituationView;
 
 /// Intervalo entre consultas com a janela à vista e só com a bandeja.
 const REFRESH: Duration = Duration::from_secs(10);
@@ -40,6 +42,7 @@ pub enum Section {
     Home,
     Domains,
     Account,
+    Situation,
 }
 
 /// O que o app precisa para existir.
@@ -67,6 +70,7 @@ pub struct App {
     asked: Option<Instant>,
     domains: DomainsView,
     account: AccountView,
+    situation: SituationView,
     /// A consulta em andamento é de antes de a conta mudar.
     stale: bool,
     mascot: Option<TextureHandle>,
@@ -97,6 +101,7 @@ impl App {
             asked: None,
             domains: DomainsView::default(),
             account: AccountView::default(),
+            situation: SituationView::default(),
             stale: false,
             mascot: None,
             quit: false,
@@ -135,6 +140,7 @@ impl App {
             Event::ShowWindow => self.show = true,
             Event::Overview(result) => self.answered(result),
             Event::Portfolio(result) => self.domains.received(result, &self.service),
+            Event::Certificate(result) => self.situation.received(result),
             Event::Looked { name, result } => self.domains.looked(&name, result),
             Event::Registered { name, result } => self.domains.registered(&name, result, &self.service),
             Event::Account { change, result } => {
@@ -220,6 +226,9 @@ impl App {
         if section == Section::Domains {
             self.domains.reload(&self.service);
         }
+        if section == Section::Situation {
+            self.situation.enter();
+        }
     }
 
     // ------------------------------------------------------------- desenho
@@ -228,12 +237,13 @@ impl App {
     pub fn draw(&mut self, ui: &mut Ui) {
         title_bar::show(ui);
         let pressed = |key| ui.ctx().input_mut(|i| i.consume_key(Modifiers::CTRL, key));
-        let shortcut = if pressed(Key::Num1) {
-            Some(Section::Home)
-        } else {
-            let domains = pressed(Key::Num2).then_some(Section::Domains);
-            domains.or_else(|| pressed(Key::Num3).then_some(Section::Account))
-        };
+        let shortcuts = [
+            (Key::Num1, Section::Home),
+            (Key::Num2, Section::Domains),
+            (Key::Num3, Section::Account),
+            (Key::Num4, Section::Situation),
+        ];
+        let shortcut = shortcuts.into_iter().find(|(key, _)| pressed(*key)).map(|(_, section)| section);
         let mut next = None;
         let picture = self.mascot.get_or_insert_with(|| widgets::load_mascot(ui.ctx(), MASCOT)).clone();
         let colors = tokens(ui.ctx()).colors.clone();
@@ -273,6 +283,9 @@ impl App {
                 if out.save_config {
                     self.store.save(&self.config);
                 }
+            }
+            (None, Some(o)) if self.section == Section::Situation => {
+                panel |= self.situation.show(ui, o, &self.service);
             }
             (None, Some(o)) => {
                 let key = o.account.as_ref().map(|a| a.key).unwrap_or_default();

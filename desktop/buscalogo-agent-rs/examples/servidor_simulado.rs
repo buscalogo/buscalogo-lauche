@@ -4,7 +4,7 @@
 //! Cenários: normal, vazio, muitos, sem-conta, conta-fechada, leve,
 //! desconectado, sem-dns, lento, atualizacao, chave-ausente, chave-danificada,
 //! chave-outra, chave-sem-cadastro, chave-recusada (só ao entrar),
-//! senha-no-destino, versao-antiga (sem os campos da 0.1.34).
+//! senha-no-destino, sem-confianca, versao-antiga (sem os campos da 0.1.34).
 
 #[path = "../tests/apoio/servidor.rs"]
 mod servidor;
@@ -68,6 +68,10 @@ fn main() {
                 let destino = "http://ana:senha-de-exemplo@192.168.0.40:8080";
                 e.sites[0]["upstream"] = json!(destino);
                 e.sites[1]["upstream"] = json!(destino);
+            }
+            "sem-confianca" => {
+                e.confianca = false;
+                e.validade = "2026-01-02T10:00:00Z".into();
             }
             "versao-antiga" => (e.conta, e.chave) = (false, None),
             "leve" => e.cliente_leve = true,

@@ -151,16 +151,13 @@ impl Portfolio {
         let configured = |host: &str| {
             s.settings.sites.iter().any(|c| c.kind == "proxy" && c.host.eq_ignore_ascii_case(host))
         };
-        let certified = |host: &str| {
-            s.certificate.leaf_ca_signed && s.certificate.leaf_dns.iter().any(|c| cert_covers(c, host))
-        };
         let sites = s.sites.into_iter().filter_map(|e| {
             let host = e.host.to_lowercase();
             own(&host).then(|| Site {
                 target: (e.kind == "proxy").then_some(e.upstream),
                 enabled: e.enabled,
                 editable: configured(&host),
-                certified: certified(&host),
+                certified: s.certificate.covers(&host),
                 stored_host: e.host,
                 host,
             })
@@ -581,14 +578,6 @@ pub fn mesh_address(text: &str) -> Option<String> {
     (ip.octets()[0] & 0xfe == 0x02).then(|| ip.to_string())
 }
 
-fn cert_covers(name: &str, host: &str) -> bool {
-    let name = name.to_lowercase();
-    match name.strip_prefix("*.") {
-        Some(rest) => host.split_once('.').is_some_and(|(label, tail)| !label.is_empty() && tail == rest),
-        None => name == host,
-    }
-}
-
 fn is_private(ip: &IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => ip.is_private(),
@@ -641,6 +630,7 @@ mod tests {
             certificate: Certificate {
                 leaf_ca_signed: true,
                 leaf_dns: vec!["loja.bl".into(), "*.loja.bl".into()],
+                ..Default::default()
             },
             address: HERE.into(),
         })

@@ -26,6 +26,7 @@ pub fn show(ui: &mut Ui, current: Section, mascot: &TextureHandle, online: bool)
         ("Início", Icon::House, Section::Home),
         ("Meus domínios", Icon::Globe, Section::Domains),
         ("Minha conta", Icon::User, Section::Account),
+        ("Situação", Icon::Info, Section::Situation),
     ];
     let mut clicked = None;
     for (i, (label, icon, section)) in sections.into_iter().enumerate() {
