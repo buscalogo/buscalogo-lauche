@@ -74,12 +74,10 @@ func main() {
 
 	var ledgerEng *ledger.Engine
 	var domainGossip *p2pdomain.Service
-	var regStore store.Store
 	st, err := store.Open(cfg.Registry.Engine, cfg.Registry.Path)
 	if err != nil {
 		log.Fatalf("registry store: %v", err)
 	}
-	regStore = st
 	ledgerEng = ledger.NewEngine(st, buf)
 	ledgerEng.SetOnHostsWrite(func(path string) {
 		buf.Infof("ledger", "hosts atualizado: %s", path)
@@ -218,8 +216,8 @@ func main() {
 	_ = sitesMgr.Stop()
 	_ = cdns.Stop()
 	_ = domainGossip.Stop()
-	_ = regStore.Close()
 	_ = ygg.Stop()
+	_ = ledgerEng.Close() // por último: espera o motor, que pode estar refazendo o registro
 	buf.Infof("registry", "encerrado")
 }
 

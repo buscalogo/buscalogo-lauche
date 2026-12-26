@@ -83,6 +83,9 @@ func openBadger(opts badger.Options) (Store, error) {
 	return &badgerStore{db: db}, nil
 }
 
+// Sync leva ao disco o que já foi gravado; sem isto, uma queda de energia pode desfazer o final.
+func (s *badgerStore) Sync() error { return s.usa(s.db.Sync) }
+
 func (s *badgerStore) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

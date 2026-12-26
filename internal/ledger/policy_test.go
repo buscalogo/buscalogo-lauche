@@ -383,3 +383,166 @@ func TestFecharEsperaAReconstrucao(t *testing.T) {
 	e.mu.Unlock()
 	<-fim
 }
+
+// comFalha simula o disco cheio, ou o registro fechado, a partir da enésima gravação.
+type comFalha struct {
+	store.Store
+	faltam int
+	fecha  bool
+}
+
+func (f *comFalha) PutEvent(domain string, nonce uint64, raw []byte) error {
+	if f.faltam--; f.faltam < 0 {
+		if !f.fecha {
+			return errors.New("disco cheio")
+		}
+		_ = f.Store.Close()
+	}
+	return f.Store.PutEvent(domain, nonce, raw)
+}
+
+// Erro do banco não é recusa da regra: a cópia dos eventos fica até a reconstrução dar certo.
+func TestFalhaDoBancoMantemACopia(t *testing.T) {
+	const n = 8
+	for _, kind := range []string{"badger", "sqlite"} {
+		for _, caso := range []string{"disco cheio", "fechado no meio", "fechado antes, com política", "fechado antes, sem política"} {
+			t.Run(kind+"/"+caso, func(t *testing.T) {
+				m := newMesh(t)
+				t.Setenv("BUSCALOGO_HOME", t.TempDir())
+				dir := filepath.Join(t.TempDir(), "reg")
+				abre := func() store.Store {
+					st, err := store.Open(kind, dir)
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = st.Close() })
+					return st
+				}
+				st := abre()
+				owner := genKey(t)
+				var aceitos []*DomainEvent
+				var raws [][]byte
+				for i := range n {
+					ev := register(t, owner, string(rune('a'+i))+".bl", "200::1", time.Now())
+					aceitos, raws = append(aceitos, ev), append(raws, raw(t, ev))
+				}
+				if a, _, _, errs := NewEngine(st, nil).IngestHistoricalBatch(raws); a != n {
+					t.Fatal(a, errs)
+				}
+				regras := m.policy(1, m.issuer, aceitos...)
+				file := filepath.Join(t.TempDir(), "politica.json")
+				copia := filepath.Join(filepath.Dir(file), "registro-em-reconstrucao.json")
+				existe := func(p string) bool { _, err := os.Stat(p); return err == nil }
+
+				if caso == "disco cheio" || caso == "fechado no meio" {
+					f := &comFalha{st, 3, caso == "fechado no meio"}
+					e := NewEngine(f, nil).comArquivo(file)
+					if _, err := e.OfferPolicy(regras); err == nil {
+						t.Error("a falha não chegou a quem pediu")
+					}
+					if e.Policy() == nil {
+						t.Error("a regra antiga voltou a valer")
+					}
+					if !existe(copia) || existe(file) {
+						t.Fatalf("cópia guardada=%v, política salva=%v", existe(copia), existe(file))
+					}
+					if caso == "disco cheio" { // com espaço de novo, a mesma política refaz o registro
+						f.faltam = 1000
+						if changed, err := e.OfferPolicy(regras); !changed || err != nil {
+							t.Error(changed, err)
+						}
+						for _, ev := range aceitos {
+							m.wantIP(e, ev.Domain, "200::1")
+						}
+						if existe(copia) {
+							t.Error("a cópia sobrou")
+						}
+						return
+					}
+				} else {
+					b, _ := json.Marshal(raws)
+					if err := os.WriteFile(copia, b, 0o600); err != nil {
+						t.Fatal(err)
+					}
+					if err := st.Reset(); err != nil {
+						t.Fatal(err)
+					}
+					_ = st.Close()
+					if caso == "fechado antes, com política" {
+						embeddedPolicy = regras
+					}
+					if err := NewEngine(st, nil).LoadPolicy(file); err == nil {
+						t.Error("a falha não chegou a quem pediu")
+					}
+					if !existe(copia) {
+						t.Fatal("a cópia foi apagada")
+					}
+				}
+
+				_ = st.Close()
+				if caso != "fechado antes, sem política" {
+					embeddedPolicy = regras
+				}
+				novo := NewEngine(abre(), nil)
+				if err := novo.LoadPolicy(file); err != nil {
+					t.Fatal(err)
+				}
+				if evs, _ := novo.Store().ListAllEvents(); len(evs) != n {
+					t.Errorf("%d de %d eventos", len(evs), n)
+				}
+				if existe(copia) {
+					t.Error("a cópia sobrou")
+				}
+			})
+		}
+	}
+}
+
+// Sem conseguir guardar a cópia, o registro não é refeito, mas a regra nova já vale.
+func TestSemEspacoParaACopia(t *testing.T) {
+	m := newMesh(t)
+	e := m.engine("badger")
+	ev := register(t, genKey(t), "a.bl", "200::1", time.Now())
+	if err := e.IngestHistorical(raw(t, ev)); err != nil {
+		t.Fatal(err)
+	}
+	pasta := filepath.Join(t.TempDir(), "ainda-nao-existe")
+	e.policyFile = filepath.Join(pasta, "politica.json")
+	regras := m.policy(1, m.issuer, ev)
+	if _, err := e.OfferPolicy(regras); err == nil {
+		t.Fatal("sem a cópia, o registro seria apagado sem volta")
+	}
+	m.wantIP(e, "a.bl", "200::1")
+	if err := e.IngestHistorical(raw(t, register(t, genKey(t), "b.bl", "200::bad", time.Now()))); !errors.Is(err, ErrNotIssued) {
+		t.Errorf("a regra antiga ainda vale: %v", err)
+	}
+	if err := os.Mkdir(pasta, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := e.OfferPolicy(regras); !changed || err != nil {
+		t.Fatal(changed, err)
+	}
+	m.wantIP(e, "a.bl", "200::1")
+}
+
+func TestCopiaIlegivelNaoFicaParaSempre(t *testing.T) {
+	for _, conteudo := range []string{"", "{", "[]", "null"} {
+		for _, politica := range []bool{true, false} {
+			m := newMesh(t)
+			if politica {
+				embeddedPolicy = m.policy(1, m.issuer)
+			}
+			file := filepath.Join(t.TempDir(), "politica.json")
+			copia := filepath.Join(filepath.Dir(file), "registro-em-reconstrucao.json")
+			if err := os.WriteFile(copia, []byte(conteudo), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.engine("badger").LoadPolicy(file); err != nil {
+				t.Error(err)
+			}
+			if _, err := os.Stat(copia); err == nil {
+				t.Errorf("%q (política=%v): a cópia ficou", conteudo, politica)
+			}
+		}
+	}
+}

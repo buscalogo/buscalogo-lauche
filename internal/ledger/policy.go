@@ -175,21 +175,40 @@ func (e *Engine) LoadPolicy(file string) error {
 		saved, _ = os.ReadFile(file)
 	}
 	// A salva primeiro: se ela já é a mais nova, a embutida não causa nova conferência.
+	var falha error
 	for _, raw := range [][]byte{saved, embeddedPolicy} {
 		if len(bytes.TrimSpace(raw)) == 0 {
 			continue
 		}
-		if _, err := e.OfferPolicy(raw); err != nil && e.buf != nil {
-			e.buf.Warnf("ledger", "política de domínios ignorada: %v", err)
+		if _, err := e.OfferPolicy(raw); err != nil {
+			falha = err
+			if e.buf != nil {
+				e.buf.Warnf("ledger", "política de domínios: %v", err)
+			}
 		}
+	}
+	e.mu.Lock()
+	pendente, semPolitica := e.pendente, e.policy == nil
+	e.mu.Unlock()
+	if pendente {
+		return falha
+	}
+	if !semPolitica {
+		return nil
 	}
 	// Sem nenhuma política para aplicar, a reconstrução interrompida termina pela regra antiga.
-	if e.Policy() == nil {
-		if raws := e.interrompidos(); len(raws) > 0 {
-			e.IngestHistoricalBatch(raws)
-			_ = os.Remove(e.copiaDosEventos())
+	raws, err := e.interrompidos()
+	if err != nil {
+		return err
+	}
+	if len(raws) > 0 {
+		e.store.recomeca()
+		e.IngestHistoricalBatch(raws)
+		if err := e.store.confirma(); err != nil {
+			return fmt.Errorf("terminar de refazer o registro de domínios: %w", err)
 		}
 	}
+	e.apagaCopia(len(raws) > 0)
 	return nil
 }
 
@@ -201,30 +220,43 @@ func (e *Engine) copiaDosEventos() string {
 	return filepath.Join(filepath.Dir(e.policyFile), "registro-em-reconstrucao.json")
 }
 
-// interrompidos devolve os eventos de uma reconstrução que o programa não chegou a terminar.
-func (e *Engine) interrompidos() (raws [][]byte) {
+// interrompidos devolve os eventos de uma reconstrução que o programa não chegou a terminar. Uma
+// cópia vazia ou estragada não devolve nenhum; o erro é só de quando não dá para saber.
+func (e *Engine) interrompidos() (raws [][]byte, err error) {
 	b, err := os.ReadFile(e.copiaDosEventos())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("ler a cópia dos eventos: %w", err)
 	}
-	if err := json.Unmarshal(b, &raws); err != nil && e.buf != nil {
-		e.buf.Warnf("ledger", "cópia dos eventos ilegível: %v", err)
+	if json.Unmarshal(b, &raws) != nil {
+		return nil, nil
 	}
-	return raws
+	return raws, nil
+}
+
+// apagaCopia tira a cópia dos eventos, que já estão no registro ou, se usada for falso, que não
+// serviu para nada.
+func (e *Engine) apagaCopia(usada bool) {
+	if err := os.Remove(e.copiaDosEventos()); err == nil && !usada && e.buf != nil {
+		e.buf.Warnf("ledger", "a cópia dos eventos estava vazia ou ilegível e foi apagada; o que faltar volta na sincronização")
+	}
 }
 
 // OfferPolicy recebe uma política de qualquer origem. Só troca se for assinada e mais nova.
 func (e *Engine) OfferPolicy(raw []byte) (bool, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.policy != nil && bytes.Equal(raw, e.policy.raw) {
+	if e.policy != nil && !e.pendente && bytes.Equal(raw, e.policy.raw) {
 		return false, nil
 	}
 	p, err := OpenPolicy(raw)
 	if err != nil {
 		return false, err
 	}
-	if e.policy != nil && p.Seq <= e.policy.Seq {
+	// Com o registro por refazer, a mesma política é uma nova tentativa.
+	if e.policy != nil && (p.Seq < e.policy.Seq || p.Seq == e.policy.Seq && !e.pendente) {
 		return false, nil
 	}
 	if err := e.enforceLocked(p); err != nil {
@@ -245,32 +277,47 @@ func (e *Engine) OfferPolicy(raw []byte) (bool, error) {
 // enforceLocked passa a valer p. Se algum registro atual não passa na regra nova, o ledger é
 // refeito a partir dos eventos guardados; o que faltar volta na próxima sincronização. Eles ficam
 // copiados em um arquivo até o fim: se o programa for morto no meio, o próximo início recomeça.
+//
+// Se o banco ou o disco falhar, p continua valendo, mesmo que não houvesse política antes: voltar
+// à regra antiga aceitaria registros sem autorização. O que já estava gravado fica como está, a
+// cópia é mantida e a reconstrução é tentada de novo quando a política for oferecida outra vez,
+// pela rede ou no próximo início.
 func (e *Engine) enforceLocked(p *Policy) error {
+	e.policy, e.pendente = p, true
+	if err := e.refazLocked(); err != nil {
+		return fmt.Errorf("refazer o registro de domínios: %w", err)
+	}
+	e.pendente = false
+	return nil
+}
+
+func (e *Engine) refazLocked() error {
 	raws, err := e.store.ListAllEvents()
 	if err != nil {
 		return err
 	}
-	antes := e.policy
-	e.policy = p
-	resto := e.interrompidos()
+	resto, err := e.interrompidos()
+	if err != nil {
+		return err
+	}
 	if len(resto) == 0 && e.conformsLocked(raws) {
+		e.apagaCopia(false)
 		return nil
 	}
 	raws = append(raws, resto...)
-	copia := e.copiaDosEventos()
-	if copia != "" {
+	if copia := e.copiaDosEventos(); copia != "" {
 		b, err := json.Marshal(raws)
-		if err == nil {
-			err = guarda.Grava(copia, b)
-		}
 		if err != nil {
-			e.policy = antes
-			return fmt.Errorf("guardar os eventos antes de refazer o registro: %w", err)
+			return err
+		}
+		if err := guarda.Grava(copia, b); err != nil {
+			return fmt.Errorf("copiar os eventos antes: %w", err)
 		}
 	}
 	if err := e.store.Reset(); err != nil {
 		return err
 	}
+	e.store.recomeca()
 	var evs []*DomainEvent
 	for _, raw := range raws {
 		if ev, err := UnmarshalEvent(raw); err == nil && ValidateHistorical(ev) == nil {
@@ -284,15 +331,16 @@ func (e *Engine) enforceLocked(p *Policy) error {
 			dropped[ev.Domain] = true
 		}
 	}
+	if err := e.store.confirma(); err != nil {
+		return err
+	}
 	if e.buf != nil {
-		e.buf.Infof("ledger", "política de domínios %d em vigor: %d registros conferidos, %d recusados", p.Seq, len(evs), len(dropped))
+		e.buf.Infof("ledger", "política de domínios %d em vigor: %d registros conferidos, %d recusados", e.policy.Seq, len(evs), len(dropped))
 	}
 	if path, err := e.store.WriteHostsFile(); err == nil && e.onHostsWrite != nil {
 		e.onHostsWrite(path)
 	}
-	if copia != "" {
-		_ = os.Remove(copia)
-	}
+	e.apagaCopia(true)
 	return nil
 }
 

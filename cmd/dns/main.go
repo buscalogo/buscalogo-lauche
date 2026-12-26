@@ -303,8 +303,8 @@ func runClient(o clientOptions, stop <-chan struct{}) {
 		_ = srv.Shutdown(ctx)
 		_ = cdns.Stop()
 		_ = gossip.Stop()
-		_ = st.Close()
 		_ = ygg.Stop()
+		_ = ledgerEng.Close() // por último: espera o motor, que pode estar refazendo o registro
 		buf.Infof("dns-client", "encerrado")
 	}
 

@@ -20,7 +20,7 @@ type Publisher interface {
 
 // Engine aplica DomainEvents no Store local e publica gossip.
 type Engine struct {
-	store store.Store
+	store *vigia
 	buf   *logx.Buffer
 	pub   Publisher
 
@@ -29,12 +29,13 @@ type Engine struct {
 	rate         map[string][]int64 // pubkey hex → REGISTER timestamps
 	policy       *Policy            // nil = sem emissor (regra antiga)
 	policyFile   string
+	pendente     bool // a política vale, mas o registro ainda não foi refeito com ela
 	granter      func(*Policy, *DomainEvent) (*Grant, error)
 }
 
 func NewEngine(st store.Store, buf *logx.Buffer) *Engine {
 	return &Engine{
-		store: st,
+		store: &vigia{Store: st},
 		buf:   buf,
 		rate:  make(map[string][]int64),
 	}
@@ -47,7 +48,7 @@ func (e *Engine) SetGranter(fn func(*Policy, *DomainEvent) (*Grant, error)) { e.
 
 func (e *Engine) SetOnHostsWrite(fn func(path string)) { e.onHostsWrite = fn }
 
-func (e *Engine) Store() store.Store { return e.store }
+func (e *Engine) Store() store.Store { return e.store.Store }
 
 // Close fecha o registro depois do que o motor estiver fazendo, inclusive refazê-lo por inteiro.
 func (e *Engine) Close() error {
