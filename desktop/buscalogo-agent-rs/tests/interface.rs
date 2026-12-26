@@ -425,10 +425,6 @@ fn senha_no_destino_nao_aparece_nem_e_copiada() {
         t.0.get_all_by_role_and_label(egui::accesskit::Role::Button, "Mudar").next().unwrap().click();
         t.0.step();
         t.espera("O programa atual usa uma senha");
-        // As portas que respondem neste computador aparecem logo depois, e
-        // empurram o botão.
-        std::thread::sleep(Duration::from_millis(500));
-        t.0.step();
         t.clica("Salvar");
         t.espera("Escreva a porta do programa");
         let tela = format!("{:?}", t.0.root());

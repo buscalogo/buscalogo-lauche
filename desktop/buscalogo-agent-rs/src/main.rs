@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use std::sync::mpsc::channel;
 
 use buscalogo_agent_ui::api::{Client, normalize_base};
+use buscalogo_agent_ui::daemon::Daemon;
 use buscalogo_agent_ui::identity::{API_ENV, APP_ID, DEFAULT_API};
 use buscalogo_agent_ui::service::{Event, Service};
 use buscalogo_agent_ui::{config, desktop, memory, render, ui};
@@ -80,7 +81,10 @@ fn run(base: String) -> Result<(), eframe::Error> {
     fastframe_titlebar::set_enabled(true);
     let service = {
         let waker = waker.clone();
-        Service::new(Client::new(base), tx, move || waker.wake())
+        let daemon = Daemon::find(&base).into();
+        let mut service = Service::new(Client::new(base), tx, move || waker.wake());
+        service.daemon = daemon;
+        service
     };
     let desktop = desktop::Desktop::new(&waker);
     let app = ui::App::new(ui::Parts { store, config, service, events, desktop });

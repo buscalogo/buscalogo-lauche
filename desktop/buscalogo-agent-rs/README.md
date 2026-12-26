@@ -1,8 +1,16 @@
 # Janela do BuscaLogo Agent em Rust
 
-Janela nativa, sem navegador embutido, em egui e FastFrame. Ela só conversa com
-o `buscalogo-agentd` que já está rodando, pela API local dele; não inicia, não
-para e não instala o serviço.
+Janela nativa, sem navegador embutido, em egui e FastFrame. Ela conversa com o
+`buscalogo-agentd` pela API local dele.
+
+Se ninguém atende na API, a janela abre o Agent, como a Neutralino faz:
+
+- No Linux, abre `buscalogo-agentd --no-tray` ao lado dela, na pasta de cima ou em
+  `/opt/buscalogo`. Com `--api`, só vale o que estiver ao lado ou na pasta de cima.
+- No Windows instalado, oferece iniciar o serviço `BuscaLogoAgent`, que pede a
+  permissão de administrador.
+- Fechar a janela deixa o Agent ativo. "Sair", no ícone perto do relógio, encerra
+  só o Agent que esta janela abriu.
 
 ```sh
 cargo run --release                                  # usa http://127.0.0.1:9970
@@ -21,6 +29,7 @@ Os cenários estão no começo de `examples/servidor_simulado.rs`.
 
 - `src/api/`: cliente HTTP e frases de erro. Nada bruto do servidor vai à tela.
 - `src/domains.rs`: regras dos domínios (o que abre, situação, o que salvar).
+- `src/daemon.rs`: abrir e encerrar o Agent.
 - `src/service.rs`: threads que fazem as consultas, fora da interface.
 - `src/secret.rs`: senhas e cópia de segurança, apagadas da memória depois do uso.
 - `src/render.rs`: OpenGL no Linux, DirectX 12 no Windows (que o executa mesmo sem

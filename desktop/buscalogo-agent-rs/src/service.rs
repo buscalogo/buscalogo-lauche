@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::api::models::{Account, Availability, Certificate, KeyState, Mesh, Status, Update};
 use crate::api::{ApiError, Client};
+use crate::daemon::{Daemon, Started};
 use crate::domains::{Portfolio, Sources, Step, answers};
 use crate::secret::{Backup, Password};
 
@@ -47,6 +48,8 @@ pub enum Event {
         name: String,
         result: Result<(), ApiError>,
     },
+    /// O Agent foi aberto, ou por que não foi.
+    Started(Result<Started, String>),
     /// Fim de um ajuste deste computador.
     Set {
         setting: Setting,
@@ -115,12 +118,19 @@ pub struct Service {
     wake: Arc<dyn Fn() + Send + Sync>,
     /// Quanto esperar o Agent voltar depois de uma atualização.
     pub patience: Duration,
+    pub daemon: Arc<Daemon>,
 }
 
 impl Service {
     /// `wake` é chamado depois de cada evento.
     pub fn new(client: Client, tx: Sender<Event>, wake: impl Fn() + Send + Sync + 'static) -> Self {
-        Self { client: Arc::new(client), tx, wake: Arc::new(wake), patience: PATIENCE }
+        Self {
+            client: Arc::new(client),
+            tx,
+            wake: Arc::new(wake),
+            patience: PATIENCE,
+            daemon: Arc::default(),
+        }
     }
 
     /// Endereço do Agent, que também serve o painel completo.
@@ -152,6 +162,17 @@ impl Service {
         self.background("certificado", |c| Event::Certificate(c.certificate()));
     }
 
+    /// Abre o Agent, que não está em execução.
+    pub fn start_daemon(&self) {
+        let daemon = self.daemon.clone();
+        self.background("abrir", move |c| Event::Started(daemon.start(c)));
+    }
+
+    /// Ao sair: encerra o Agent que esta janela abriu.
+    pub fn stop_daemon(&self) {
+        self.daemon.stop(&self.client);
+    }
+
     pub fn set(&self, setting: Setting) {
         self.background("ajuste", move |c| {
             let outcome = |done| if done { Outcome::Done } else { Outcome::Partial };
@@ -171,13 +192,20 @@ impl Service {
     /// Baixa e instala a versão nova, e espera o Agent voltar. `current` é a
     /// versão que está rodando.
     pub fn install_update(&self, current: String) {
-        let Self { tx, wake, patience, .. } = self.clone();
+        let Self { tx, wake, patience, daemon, .. } = self.clone();
         self.background("atualizacao", move |c| {
             let tell = |step| {
+                if step == UpdateStep::Installing {
+                    daemon.will_be_replaced(true);
+                }
                 let _ = tx.send(Event::Update(step));
                 wake();
             };
-            Event::Update(UpdateStep::Finished(install_update(c, &current, patience, tell)))
+            let result = install_update(c, &current, patience, tell);
+            if result.is_err() {
+                daemon.will_be_replaced(false);
+            }
+            Event::Update(UpdateStep::Finished(result))
         });
     }
 

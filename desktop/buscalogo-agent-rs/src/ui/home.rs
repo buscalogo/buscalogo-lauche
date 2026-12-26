@@ -156,7 +156,14 @@ pub struct Output {
     pub save_config: bool,
 }
 
-pub fn show(ui: &mut Ui, o: &Overview, picture: &TextureHandle, tray: bool, config: &mut Config) -> Output {
+pub fn show(
+    ui: &mut Ui,
+    o: &Overview,
+    picture: &TextureHandle,
+    tray: bool,
+    ours: bool,
+    config: &mut Config,
+) -> Output {
     let mut out = Output::default();
     page(ui, "inicio", |ui| {
         let summary = summary(o);
@@ -212,13 +219,21 @@ pub fn show(ui: &mut Ui, o: &Overview, picture: &TextureHandle, tray: bool, conf
 
         ui.add_space(14.0);
         let detail = if tray {
-            "O ícone perto do relógio mostra a situação da rede. Use “Sair” nele para encerrar esta janela"
+            "O ícone perto do relógio mostra a situação da rede"
         } else {
             "Este ambiente não mostra ícones perto do relógio: fechar a janela encerra o app"
         };
         let toggle = Toggle::new(&mut config.close_to_tray, "Continuar perto do relógio ao fechar a janela");
         out.save_config = ui.add(toggle.description(detail).disabled(!tray)).changed();
-        hint(ui, "O Agent continua funcionando mesmo com esta janela fechada.");
+        hint(
+            ui,
+            match (tray, ours) {
+                (true, true) => {
+                    "O Agent continua funcionando com a janela fechada. Para pará-lo, use “Sair” no ícone perto do relógio."
+                }
+                _ => "O Agent continua funcionando mesmo com esta janela fechada.",
+            },
+        );
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.set_min_height(36.0);

@@ -1,10 +1,11 @@
 //! Janela nativa do BuscaLogo Agent.
 //!
-//! O app só conversa com o Agent que já está em execução neste computador,
-//! pela API local. Ele não inicia, não para e não instala o serviço.
+//! O app conversa com o Agent deste computador pela API local. Se ele não
+//! estiver em execução, o app o abre; ao sair, encerra só o que ele abriu.
 
 pub mod api;
 pub mod config;
+pub mod daemon;
 pub mod desktop;
 pub mod domains;
 pub mod identity;

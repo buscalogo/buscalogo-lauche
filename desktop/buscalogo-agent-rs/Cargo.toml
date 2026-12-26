@@ -39,11 +39,15 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 fastframe-desktop = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 
+# Encerrar o Agent que a janela abriu com um pedido, e não à força.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "0.38", default-features = false, features = ["wgpu_no_default_features"] }
 raw-window-handle = "0.6"
 wgpu = { version = "30", default-features = false, features = ["dx12", "parking_lot", "std", "wgsl"] }
-windows-sys = { version = "0.61", features = ["Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Dwm", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 # Testes que clicam na interface pela árvore de acessibilidade, sem janela.

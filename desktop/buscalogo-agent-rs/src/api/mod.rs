@@ -519,6 +519,11 @@ impl Client {
         Ok((system, reply.browsers_warning.is_empty()))
     }
 
+    /// Pede ao Agent para encerrar.
+    pub fn shut_down(&self) -> Result<()> {
+        self.act::<serde_json::Value>("/api/shutdown", QUICK).map(drop)
+    }
+
     pub fn set_autostart(&self, on: bool) -> Result<bool> {
         let path = if on { "/api/autostart/enable" } else { "/api/autostart/disable" };
         Ok(self.act::<AutostartReply>(path, QUICK)?.enabled == on)

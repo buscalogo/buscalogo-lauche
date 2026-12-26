@@ -72,6 +72,7 @@ pub struct Estado {
 }
 
 pub struct Servidor {
+    #[allow(dead_code)]
     pub url: String,
     estado: Arc<Mutex<Estado>>,
 }

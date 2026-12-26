@@ -182,7 +182,7 @@ impl DomainsView {
 
     pub fn scanned(&mut self, ports: Vec<u16>) {
         if let Some(form) = &mut self.form {
-            form.found = ports;
+            form.found = Some(ports);
         }
     }
 

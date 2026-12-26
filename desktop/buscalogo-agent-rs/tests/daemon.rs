@@ -1,0 +1,224 @@
+//! Abrir e encerrar o Agent, com um programa de mentira no lugar dele.
+#![cfg(unix)]
+
+#[path = "apoio/servidor.rs"]
+mod servidor;
+
+use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::channel;
+use std::time::{Duration, Instant};
+
+use buscalogo_agent_ui::api::{ApiError, Client};
+use buscalogo_agent_ui::config::{Config, Store};
+use buscalogo_agent_ui::daemon::{Daemon, Kind, Started};
+use buscalogo_agent_ui::desktop::Desktop;
+use buscalogo_agent_ui::service::Service;
+use buscalogo_agent_ui::ui::{App, Parts, setup};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use fastframe_shell::Resident;
+use servidor::Servidor;
+
+const PORTA: &str = "BL_AGENT_DE_MENTIRA";
+
+/// Não é um teste: é o corpo do programa de mentira, que roda este executável.
+#[test]
+fn agent_de_mentira() {
+    if let Ok(porta) = std::env::var(PORTA) {
+        let _s = Servidor::em(&format!("127.0.0.1:{porta}"));
+        std::thread::sleep(Duration::from_secs(60));
+    }
+}
+
+struct Falso {
+    pasta: PathBuf,
+    porta: u16,
+}
+
+impl Falso {
+    /// Um `buscalogo-agentd` que recusa a segunda cópia e leva um instante para
+    /// encerrar, como o de verdade.
+    fn novo(nome: &str, corpo: Option<&str>) -> Self {
+        let porta = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let pasta = std::env::temp_dir().join(format!("bl-{nome}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&pasta);
+        std::fs::create_dir_all(&pasta).unwrap();
+        let eu = std::env::current_exe().unwrap();
+        let padrao = format!(
+            r#"echo "$@" >> abriu; echo $$ > pid
+if ! mkdir trava 2>/dev/null; then echo "o BuscaLogo já está aberto" >&2; exit 1; fi
+{PORTA}={porta} "{}" --exact agent_de_mentira & filho=$!
+trap 'kill $filho; sleep 0.5; rmdir trava; echo fim >> encerrou; exit 0' TERM
+wait"#,
+            eu.display()
+        );
+        let programa = pasta.join("buscalogo-agentd");
+        std::fs::write(&programa, format!("#!/bin/sh\n{}\n", corpo.unwrap_or(&padrao))).unwrap();
+        std::fs::set_permissions(&programa, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Self { pasta, porta }
+    }
+
+    fn url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.porta)
+    }
+
+    fn daemon(&self) -> Daemon {
+        Daemon::with(Some(Kind::Program(self.pasta.join("buscalogo-agentd"))))
+    }
+
+    /// Alguém de fora encerra o que está aberto.
+    fn encerra(&self) {
+        let pid = self.le("pid");
+        assert!(std::process::Command::new("kill").arg(pid.trim()).status().unwrap().success());
+    }
+
+    fn le(&self, arquivo: &str) -> String {
+        std::fs::read_to_string(self.pasta.join(arquivo)).unwrap_or_default()
+    }
+}
+
+impl Drop for Falso {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.pasta);
+    }
+}
+
+#[test]
+fn abre_uma_vez_e_encerra_o_que_abriu() {
+    let f = Falso::novo("abre", None);
+    let (d, c) = (f.daemon(), Client::new(f.url()));
+    assert_eq!(d.start(&c), Ok(Started::Ours));
+    assert_eq!(d.start(&c), Ok(Started::Attached), "já atende: não abre outro");
+    assert_eq!(f.le("abriu"), "--no-tray\n");
+    assert!(d.ours());
+    d.stop(&c);
+    assert_eq!(f.le("encerrou"), "fim\n", "esperou ele terminar");
+    assert!(!d.ours());
+    assert_eq!(c.status().unwrap_err(), ApiError::Offline);
+}
+
+#[test]
+fn nao_encerra_o_que_ja_estava_aberto() {
+    let f = Falso::novo("alheio", None);
+    let s = Servidor::em(&format!("127.0.0.1:{}", f.porta));
+    let (d, c) = (f.daemon(), Client::new(f.url()));
+    assert_eq!(d.start(&c), Ok(Started::Attached));
+    d.stop(&c);
+    assert!(f.le("abriu").is_empty() && s.mudancas().is_empty());
+    assert!(c.status().is_ok());
+}
+
+#[test]
+fn segunda_copia_recusada_vira_ligacao_com_a_primeira() {
+    // A primeira ainda está começando: só atende depois que a segunda saiu.
+    let f = Falso::novo("segunda", Some("echo 'já está aberto' >&2; exit 1"));
+    let porta = f.porta;
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1200));
+        let _s = Servidor::em(&format!("127.0.0.1:{porta}"));
+        std::thread::sleep(Duration::from_secs(20));
+    });
+    let (d, c) = (f.daemon(), Client::new(f.url()));
+    assert_eq!(d.start(&c), Ok(Started::Attached));
+    assert!(!d.ours());
+}
+
+#[test]
+fn agent_que_fecha_em_seguida_ou_nao_existe_tem_explicacao() {
+    let f = Falso::novo("fecha", Some("exit 1"));
+    let c = Client::new(f.url());
+    assert!(f.daemon().start(&c).unwrap_err().contains("abriu e fechou em seguida"));
+    let ausente = Daemon::with(Some(Kind::Program("/nao/existe".into())));
+    assert!(ausente.start(&c).unwrap_err().contains("Não foi possível abrir"));
+    assert!(Daemon::default().start(&c).unwrap_err().contains("não foi encontrado"));
+}
+
+#[test]
+fn depois_de_atualizar_o_sucessor_continua_nosso() {
+    let f = Falso::novo("sucessor", None);
+    let (d, c) = (f.daemon(), Client::new(f.url()));
+    d.start(&c).unwrap();
+    d.will_be_replaced(true);
+    // O script de atualização encerra este e abre outro, que não é filho da janela.
+    f.encerra();
+    espera(|| c.status() == Err(ApiError::Offline));
+    let s = Servidor::em(&format!("127.0.0.1:{}", f.porta));
+    assert!(d.ours());
+    d.stop(&c);
+    assert_eq!(s.mudancas()[0].caminho, "/api/shutdown");
+}
+
+fn espera(pronto: impl Fn() -> bool) {
+    let inicio = Instant::now();
+    while !pronto() {
+        assert!(inicio.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn tela(url: &str, daemon: Daemon) -> Harness<'static, App> {
+    let (tx, events) = channel();
+    let mut service = Service::new(Client::new(url.to_owned()), tx, || {});
+    service.daemon = Arc::new(daemon);
+    let parts = Parts {
+        store: Store::at(None),
+        config: Config::default(),
+        service,
+        events,
+        desktop: Desktop::default(),
+    };
+    let mut pronto = false;
+    let desenha = move |ui: &mut egui::Ui, app: &mut App| {
+        if !std::mem::replace(&mut pronto, true) {
+            setup(ui.ctx(), Default::default());
+        }
+        app.background(Duration::from_millis(300));
+        app.draw(ui);
+    };
+    Harness::builder().with_size(egui::vec2(1000.0, 900.0)).build_ui_state(desenha, App::new(parts))
+}
+
+fn aparece(t: &mut Harness<'static, App>, texto: &str) {
+    let inicio = Instant::now();
+    while t.query_all_by_label_contains(texto).next().is_none() {
+        assert!(inicio.elapsed() < Duration::from_secs(15), "não apareceu: {texto}\n{:?}", t.root());
+        std::thread::sleep(Duration::from_millis(10));
+        t.step();
+    }
+}
+
+fn existe(pasta: &Path, arquivo: &str) -> bool {
+    pasta.join(arquivo).exists()
+}
+
+#[test]
+fn a_janela_abre_o_agent_sozinha_so_na_primeira_vez() {
+    let f = Falso::novo("janela", None);
+    let mut t = tela(&f.url(), f.daemon());
+    aparece(&mut t, "Abrindo o BuscaLogo Agent…");
+    aparece(&mut t, "Tudo funcionando");
+    // Alguém o parou: a janela oferece, sem insistir.
+    f.encerra();
+    aparece(&mut t, "O Agent não está em execução");
+    std::thread::sleep(Duration::from_millis(800));
+    t.step();
+    assert_eq!(f.le("abriu").lines().count(), 1);
+    t.get_by_label("Abrir o Agent").click();
+    t.step();
+    aparece(&mut t, "Tudo funcionando");
+    // Fechar a janela não é sair: o Agent fica.
+    t.state_mut().shutdown();
+    assert!(existe(&f.pasta, "trava"));
+    f.encerra();
+}
+
+#[test]
+fn a_janela_explica_quando_nao_consegue() {
+    let f = Falso::novo("explica", Some("exit 1"));
+    let mut t = tela(&f.url(), f.daemon());
+    aparece(&mut t, "abriu e fechou em seguida");
+    aparece(&mut t, "Abrir o Agent");
+}

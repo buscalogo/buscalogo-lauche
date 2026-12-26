@@ -22,10 +22,11 @@ use std::time::{Duration, Instant};
 use egui::{CornerRadius, Frame, Key, Modifiers, TextureHandle, Ui, ViewportCommand};
 use fastframe_shell::window::Geometry;
 use fastframe_shell::{Closed, Headless, Held, Resident};
-use fastframe_ui::{Button, Label, Progress, TextRole, tokens};
+use fastframe_ui::{Alert, Button, Label, Progress, TextRole, tokens};
 
 use crate::api::ApiError;
 use crate::config::{Appearance, Config, Store, WindowState};
+use crate::daemon::Kind;
 use crate::desktop::{Desktop, TrayEvent, icon};
 use crate::identity::{APP_ID, APP_NAME};
 use crate::service::{Event, Overview, Service, UpdateStep};
@@ -70,6 +71,13 @@ pub struct App {
     overview: Option<Overview>,
     /// Por que a última consulta falhou.
     down: Option<ApiError>,
+    /// A janela está abrindo o Agent.
+    starting: bool,
+    /// Já tentou abrir o Agent sozinha. Depois disso, só a pedido: quem o parou
+    /// pode ter feito de propósito.
+    tried: bool,
+    /// Por que o Agent não abriu.
+    start_error: Option<String>,
     /// Há uma consulta em andamento?
     asking: bool,
     asked: Option<Instant>,
@@ -104,6 +112,9 @@ impl App {
             section: Section::Home,
             overview: None,
             down: None,
+            starting: false,
+            tried: false,
+            start_error: None,
             asking: false,
             asked: None,
             domains: DomainsView::default(),
@@ -160,6 +171,11 @@ impl App {
                 }
                 self.recheck();
             }
+            Event::Started(result) => {
+                self.starting = false;
+                self.start_error = result.err();
+                self.recheck();
+            }
             Event::Set { setting, result } => {
                 self.settings.changed(setting, result);
                 self.certificates.refresh();
@@ -193,6 +209,9 @@ impl App {
             Ok(o) => {
                 let signed_in = o.account.as_ref().map(|a| a.logged_in);
                 let back = self.down.take().is_some();
+                self.start_error = None;
+                self.tried = true;
+                self.desktop.set_stops_agent(self.service.daemon.ours());
                 let changed = signed_in.is_some_and(|s| self.domains.outdated(s));
                 if self.section == Section::Domains && (back || changed) {
                     self.domains.reload(&self.service);
@@ -202,8 +221,14 @@ impl App {
                 self.overview = Some(*o);
             }
             Err(e) => {
+                let alone = matches!(self.service.daemon.kind(), Some(Kind::Program(_)));
+                if e == ApiError::Offline && alone && !std::mem::replace(&mut self.tried, true) {
+                    self.start();
+                }
                 self.desktop.set_status(if self.settings.restarting() {
                     "Atualizando o Agent"
+                } else if self.starting {
+                    "Abrindo o Agent"
                 } else if e == ApiError::Offline {
                     "O Agent não está em execução"
                 } else {
@@ -211,6 +236,14 @@ impl App {
                 });
                 self.down = Some(e);
             }
+        }
+    }
+
+    /// Abre o Agent, uma vez de cada vez.
+    fn start(&mut self) {
+        if !std::mem::replace(&mut self.starting, true) {
+            self.start_error = None;
+            self.service.start_daemon();
         }
     }
 
@@ -292,15 +325,21 @@ impl App {
         let mut panel = false;
         egui::CentralPanel::default().frame(frame).show(ui, |ui| match (&self.down, &self.overview) {
             (Some(_), _) if self.settings.restarting() => settings::restarting_page(ui),
+            (Some(_), _) if self.starting => waiting(ui, "Abrindo o BuscaLogo Agent…"),
             (Some(e), _) => {
-                if unavailable(ui, e, &picture, self.asking) {
-                    self.ask();
+                let can_start = *e == ApiError::Offline && self.service.daemon.kind().is_some();
+                if unavailable(ui, e, &picture, self.asking, can_start, self.start_error.as_deref()) {
+                    if can_start {
+                        self.start();
+                    } else {
+                        self.ask();
+                    }
                 }
             }
-            (None, None) => waiting(ui),
+            (None, None) => waiting(ui, "Procurando o Agent…"),
             (None, Some(o)) if self.section == Section::Home => {
                 let tray = self.desktop.has_tray();
-                let out = home::show(ui, o, &picture, tray, &mut self.config);
+                let out = home::show(ui, o, &picture, tray, self.service.daemon.ours(), &mut self.config);
                 panel |= out.open_panel;
                 next = out.open_account.then_some(Section::Account);
                 next = next.or(out.open_settings.then_some(Section::Settings));
@@ -345,22 +384,30 @@ impl App {
     }
 }
 
-fn waiting(ui: &mut Ui) {
+fn waiting(ui: &mut Ui, text: &str) {
     ui.vertical_centered(|ui| {
         ui.add_space(ui.available_height() * 0.4);
-        ui.add(Progress::new().label("Procurando o Agent"));
+        ui.add(Progress::new().label(text));
         ui.add_space(8.0);
-        widgets::muted(ui, "Procurando o Agent…");
+        widgets::muted(ui, text);
     });
 }
 
-/// O Agent não responde. `true` se a pessoa pediu para tentar de novo.
-fn unavailable(ui: &mut Ui, e: &ApiError, picture: &TextureHandle, asking: bool) -> bool {
+/// O Agent não responde. `true` se a pessoa pediu para abri-lo, ou para tentar
+/// de novo se a janela não sabe abri-lo.
+fn unavailable(
+    ui: &mut Ui,
+    e: &ApiError,
+    picture: &TextureHandle,
+    asking: bool,
+    can_start: bool,
+    problem: Option<&str>,
+) -> bool {
     let (title, text) = if *e == ApiError::Offline {
         (
             "O Agent não está em execução",
             "Esta janela funciona junto com o BuscaLogo Agent, que trabalha em segundo plano. \
-             Abra o BuscaLogo Agent ou reinicie o computador."
+             Sem ele, os sites .bl e .lo não abrem."
                 .to_owned(),
         )
     } else {
@@ -376,7 +423,15 @@ fn unavailable(ui: &mut Ui, e: &ApiError, picture: &TextureHandle, asking: bool)
         ui.add_space(4.0);
         ui.add(Label::new(text).color(color).align(egui::Align::Center));
         ui.add_space(14.0);
-        let retry = ui.add(Button::primary("Tentar de novo").loading(asking).disabled(asking)).clicked();
+        if let Some(problem) = problem {
+            ui.add(Alert::error(problem));
+            ui.add_space(10.0);
+        }
+        let retry = if can_start {
+            ui.add(Button::primary("Abrir o Agent")).clicked()
+        } else {
+            ui.add(Button::primary("Tentar de novo").loading(asking).disabled(asking)).clicked()
+        };
         ui.add_space(8.0);
         ui.add(
             Label::new("A tela também se atualiza sozinha.")
@@ -420,6 +475,10 @@ impl Resident for App {
     }
 
     fn shutdown(&mut self) {
+        // Só com "Sair": fechar a janela, mesmo sem bandeja, deixa a rede ativa.
+        if self.quit {
+            self.service.stop_daemon();
+        }
         self.store.save(&self.config);
         self.store.flush();
     }

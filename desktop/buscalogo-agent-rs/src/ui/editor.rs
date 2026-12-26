@@ -1,6 +1,6 @@
 //! Formulário "O que abre neste endereço?".
 
-use egui::Ui;
+use egui::{Align, Layout, Ui, vec2};
 use fastframe_ui::{Alert, Button, GroupBox, Input, Label, Picker, PickerOption, TextRole, picker_styles};
 
 use super::widgets::{Tone, hint, state};
@@ -35,7 +35,8 @@ pub struct Form {
     /// O destino atual tem uma senha, que não vai para a tela.
     secret: bool,
     /// Portas em que há um programa respondendo.
-    pub found: Vec<u16>,
+    /// `None` enquanto procura.
+    pub found: Option<Vec<u16>>,
     pub error: Option<String>,
     /// Esperando saber se o programa responde, com o que salvar depois.
     pub checking: Option<(String, Choice)>,
@@ -77,7 +78,7 @@ impl Form {
             uncopied,
             secret: matches!(&opens, Opens::Program(t) if has_secret(t)),
             kinds,
-            found: Vec::new(),
+            found: None,
             error: None,
             checking: None,
             sure: None,
@@ -287,19 +288,30 @@ impl Form {
             Kind::Here => {
                 let shown = field(ui, &mut self.port, "Porta do programa", "3000", 160.0);
                 hint(ui, "É o número no fim do endereço do programa. Em localhost:3000, é 3000.");
-                if !self.found.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.set_min_height(32.0);
-                        hint(ui, "Respondendo agora:");
-                        for port in &self.found {
+                // Uma linha só, da mesma altura antes e depois da resposta: os botões
+                // de baixo não podem sair do lugar no meio de um clique.
+                let row = vec2(ui.available_width(), 32.0);
+                ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_min_size(row);
+                    let found = self.found.as_deref();
+                    hint(
+                        ui,
+                        match found {
+                            None => "Procurando programas abertos…",
+                            Some([]) => "Nenhum programa respondeu nas portas mais comuns.",
+                            Some(_) => "Respondendo agora:",
+                        },
+                    );
+                    {
+                        for port in found.unwrap_or_default().iter().take(6) {
                             if ui.add(Button::new(port.to_string()).small().disabled(busy)).clicked() {
                                 self.port = port.to_string();
                                 self.error = None;
                                 self.sure = None;
                             }
                         }
-                    });
-                }
+                    }
+                });
                 hint(ui, WARNING);
                 shown
             }

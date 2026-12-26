@@ -18,6 +18,7 @@ pub struct Desktop {
     tray: Option<Tray>,
     /// Situação mostrada no menu.
     shown: String,
+    quit_label: &'static str,
 }
 
 impl Desktop {
@@ -38,7 +39,7 @@ impl Desktop {
             ],
         };
         let waker = waker.clone();
-        Self { tray: Tray::spawn(config, move || waker.wake()), shown: String::new() }
+        Self { tray: Tray::spawn(config, move || waker.wake()), shown: String::new(), quit_label: "" }
     }
 
     /// Há bandeja visível? Sem ela não haveria como reabrir a janela.
@@ -48,6 +49,17 @@ impl Desktop {
 
     pub fn events(&self) -> Vec<TrayEvent> {
         self.tray.as_ref().map(Tray::events).unwrap_or_default()
+    }
+
+    /// Diz o que "Sair" faz com o Agent.
+    pub fn set_stops_agent(&mut self, stops: bool) {
+        let label = if stops { "Sair e parar o Agent" } else { "Sair (o Agent continua ativo)" };
+        if let Some(tray) = &mut self.tray
+            && self.quit_label != label
+        {
+            tray.set_label("sair", label);
+            self.quit_label = label;
+        }
     }
 
     /// Mostra a situação da rede no menu e na dica do ícone.
