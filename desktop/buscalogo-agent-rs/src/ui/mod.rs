@@ -275,8 +275,8 @@ impl App {
                 }
             }
             (None, Some(o)) => {
-                let key_lost = o.account.as_ref().is_some_and(|a| a.key.lost());
-                let leave = self.domains.show(ui, key_lost, &self.service);
+                let key = o.account.as_ref().map(|a| a.key).unwrap_or_default();
+                let leave = self.domains.show(ui, key, &self.service);
                 panel |= leave.panel;
                 next = leave.account.then_some(Section::Account);
             }

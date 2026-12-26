@@ -154,7 +154,11 @@ impl Account {
     /// Recuperar outra conta aqui tiraria do lugar uma chave que serve para
     /// alguma coisa? Sem chave, ou com ela danificada, não há o que perder.
     pub fn replaceable(&self) -> bool {
-        self.has_account && !matches!(self.key, KeyState::Missing | KeyState::Damaged)
+        match self.key {
+            KeyState::Missing | KeyState::Damaged => false,
+            KeyState::Unregistered => true,
+            _ => self.has_account,
+        }
     }
 }
 
@@ -169,12 +173,19 @@ pub enum KeyState {
     Damaged,
     /// A chave que está aqui é de outra conta.
     Foreign,
+    /// Há uma chave, boa ou danificada, e nenhuma conta cadastrada.
+    Unregistered,
 }
 
 impl KeyState {
-    /// Com certeza não dá para entrar na conta com o que está aqui.
+    /// Há uma conta, mas com certeza não dá para entrar nela.
     pub fn lost(self) -> bool {
         matches!(self, Self::Missing | Self::Damaged | Self::Foreign)
+    }
+
+    /// O caminho é a cópia de segurança ou outra conta no lugar.
+    pub fn unusable(self) -> bool {
+        self.lost() || self == Self::Unregistered
     }
 }
 
@@ -185,6 +196,7 @@ fn key_state<'de, D: Deserializer<'de>>(d: D) -> Result<KeyState, D::Error> {
         Some("ausente") => KeyState::Missing,
         Some("danificada") => KeyState::Damaged,
         Some("outra") => KeyState::Foreign,
+        Some("sem_cadastro") => KeyState::Unregistered,
         _ => KeyState::Unknown,
     })
 }

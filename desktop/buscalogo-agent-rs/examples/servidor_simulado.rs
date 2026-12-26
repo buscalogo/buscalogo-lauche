@@ -3,7 +3,8 @@
 //! `cargo run --example servidor_simulado -- 19970 [cenario]`
 //! Cenários: normal, vazio, muitos, sem-conta, conta-fechada, leve,
 //! desconectado, sem-dns, lento, atualizacao, chave-ausente, chave-danificada,
-//! chave-outra, chave-recusada (só ao entrar), senha-no-destino, versao-antiga (sem os campos da 0.1.34).
+//! chave-outra, chave-sem-cadastro, chave-recusada (só ao entrar),
+//! senha-no-destino, versao-antiga (sem os campos da 0.1.34).
 
 #[path = "../tests/apoio/servidor.rs"]
 mod servidor;
@@ -57,6 +58,7 @@ fn main() {
             "chave-ausente" => (e.conta, e.chave) = (false, Some("ausente")),
             "chave-danificada" => (e.conta, e.chave) = (false, Some("danificada")),
             "chave-outra" => (e.conta, e.chave) = (false, Some("outra")),
+            "chave-sem-cadastro" => (e.conta, e.cadastro, e.chave) = (false, None, Some("sem_cadastro")),
             "chave-recusada" => {
                 e.conta = false;
                 let recusa = r#"{"error":"x","chave_ausente":true,"chave_danificada":false}"#;

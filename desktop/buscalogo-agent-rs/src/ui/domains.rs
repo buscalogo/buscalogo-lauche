@@ -8,7 +8,7 @@ use fastframe_ui::{Alert, Button, GroupBox, Input, Label, Link, Picker, Progress
 use super::editor::{Form, Output};
 use super::widgets::{Tone, column, hint, muted, open, page, rule, state};
 use crate::api::ApiError;
-use crate::api::models::Availability;
+use crate::api::models::{Availability, KeyState};
 use crate::domains::{COMMON_PORTS, Choice, Domain, Health, Opens, Portfolio, valid_domain_label};
 use crate::service::Service;
 
@@ -283,16 +283,16 @@ impl DomainsView {
 
     // ------------------------------------------------------------- desenho
 
-    /// Para onde a pessoa pediu para ir, fora desta tela. `key_lost`: a chave
-    /// da conta não está neste computador.
-    pub fn show(&mut self, ui: &mut Ui, key_lost: bool, service: &Service) -> Leave {
+    /// Para onde a pessoa pediu para ir, fora desta tela. `key`: a chave
+    /// da conta neste computador.
+    pub fn show(&mut self, ui: &mut Ui, key: KeyState, service: &Service) -> Leave {
         let mut out = Out::default();
         // Fora da tela enquanto é desenhado, para ela poder mudar o resto.
         let portfolio = self.portfolio.take();
         let id = self.current.clone().unwrap_or_default();
         page(ui, &format!("dominios-{id}"), |ui| match &portfolio {
             None => self.first_load(ui, &mut out),
-            Some(p) if p.light_client || !p.signed_in => locked(ui, p, key_lost, &mut out),
+            Some(p) if p.light_client || !p.signed_in => locked(ui, p, key, &mut out),
             Some(p) => match self.current.as_ref().and_then(|c| p.domain(c)) {
                 Some(d) => self.domain(ui, p, d, &mut out),
                 None => self.list(ui, p, &mut out),
@@ -625,7 +625,7 @@ fn tone(health: Health) -> Tone {
 }
 
 /// Sem conta aberta, ou no cliente leve.
-fn locked(ui: &mut Ui, p: &Portfolio, key_lost: bool, out: &mut Out) {
+fn locked(ui: &mut Ui, p: &Portfolio, key: KeyState, out: &mut Out) {
     title(ui, "Meus domínios");
     ui.add_space(6.0);
     if p.light_client {
@@ -634,7 +634,12 @@ fn locked(ui: &mut Ui, p: &Portfolio, key_lost: bool, out: &mut Out) {
         ui.add_space(6.0);
         out.panel |= ui.add(Button::primary("Abrir o painel completo")).clicked();
     } else {
-        let (heading, text) = if key_lost {
+        let (heading, text) = if key == KeyState::Unregistered {
+            (
+                "Falta a conta desta chave",
+                "Há uma chave neste computador, mas não a conta dela. Recupere a conta com a cópia de segurança para administrar seus domínios.",
+            )
+        } else if key.lost() {
             (
                 "Falta a chave da sua conta",
                 "Os domínios continuam registrados, mas só a chave permite administrá-los. Recupere a conta com a cópia de segurança.",

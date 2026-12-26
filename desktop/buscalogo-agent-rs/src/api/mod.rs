@@ -31,6 +31,7 @@ const SESSION_COOKIE: &str = "bl_account_session";
 
 const HAS_ACCOUNT: &str =
     "Este computador já tem uma conta. Entre nela ou recupere-a com a cópia de segurança.";
+const WORKING: &str = "A conta deste computador está funcionando; nada foi trocado. Entre nela.";
 const GENERIC: &str = "O Agent não conseguiu concluir o pedido. Tente de novo.";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -69,6 +70,9 @@ impl fmt::Display for ApiError {
             }
             Self::KeyLost(KeyState::Foreign) => {
                 "A chave guardada neste computador é de outra conta. Recupere a sua com a cópia de segurança."
+            }
+            Self::KeyLost(KeyState::Unregistered) => {
+                "Há uma chave neste computador sem a conta dela. Recupere a conta com a cópia de segurança."
             }
             Self::KeyLost(_) => {
                 "A chave desta conta não está neste computador. Recupere a conta com a cópia de segurança."
@@ -228,7 +232,8 @@ impl Client {
                 return Err(ApiError::KeyLost(if damaged { KeyState::Damaged } else { KeyState::Missing }));
             }
             if flag("conta_existente") {
-                return Err(ApiError::Refused(HAS_ACCOUNT.into()));
+                let working = error.as_ref().is_some_and(|v| v["chave"] == "ok");
+                return Err(ApiError::Refused(if working { WORKING } else { HAS_ACCOUNT }.into()));
             }
             let text = error.as_ref().and_then(|v| v["error"].as_str()).unwrap_or_default();
             return Err(explain(code, text));
@@ -332,26 +337,34 @@ impl Client {
         if now.account_disabled {
             return Err(ApiError::Refused("As contas não estão disponíveis neste programa.".into()));
         }
+        if now.key == KeyState::Unregistered {
+            return Err(ApiError::KeyLost(now.key));
+        }
         if now.has_account || now.logged_in {
             return Err(ApiError::Refused(HAS_ACCOUNT.into()));
         }
-        self.post_secret("/api/account/register", &credentials(username, password, false))
+        self.post_secret("/api/account/register", &credentials(username, password, Creation::First))
     }
 
-    /// Cria outra conta no lugar da que perdeu a chave. A pessoa já aceitou
-    /// ficar sem os domínios da anterior.
-    pub fn replace_account(&self, username: &str, password: &Password) -> Result<Account> {
+    /// Cria outra conta no lugar da que não pode ser usada. `seen` é a situação
+    /// da chave no aviso que a pessoa leu e confirmou.
+    pub fn replace_account(&self, username: &str, password: &Password, seen: KeyState) -> Result<Account> {
         // A cópia de segurança pode ter sido recuperada por outra janela.
-        if !self.account()?.key.lost() {
+        let now = self.account()?.key;
+        if !now.unusable() {
+            return Err(ApiError::Refused(WORKING.into()));
+        }
+        if now.lost() != seen.lost() {
             return Err(ApiError::Refused(
-                "Nada foi mudado: a conta deste computador não está sem a chave. Entre nela.".into(),
+                "A situação da chave mudou, e nada foi trocado. Leia o aviso e confirme de novo.".into(),
             ));
         }
-        self.post_secret("/api/account/register", &credentials(username, password, true))
+        let kind = if now.lost() { Creation::KeyLost } else { Creation::Replace };
+        self.post_secret("/api/account/register", &credentials(username, password, kind))
     }
 
     pub fn sign_in(&self, username: &str, password: &Password) -> Result<Account> {
-        self.post_secret("/api/account/login", &credentials(username, password, false))
+        self.post_secret("/api/account/login", &credentials(username, password, Creation::First))
     }
 
     pub fn sign_out(&self) -> Result<Account> {
@@ -439,17 +452,30 @@ impl Client {
     }
 }
 
-/// `replace`: criar a conta no lugar da que está neste computador.
-fn credentials(username: &str, password: &Password, replace: bool) -> Zeroizing<Vec<u8>> {
+/// O que criar a conta faz com a que já estiver neste computador.
+#[derive(Clone, Copy)]
+enum Creation {
+    /// Nada: o Agent recusa se houver uma.
+    First,
+    /// Toma o lugar dela.
+    Replace,
+    /// Toma o lugar dela só se a chave estiver mesmo perdida: o Agent confere
+    /// de novo na hora da troca.
+    KeyLost,
+}
+
+fn credentials(username: &str, password: &Password, creation: Creation) -> Zeroizing<Vec<u8>> {
     // Com folga: ao crescer, o vetor deixaria cópias da senha para trás.
     let mut body = Zeroizing::new(Vec::with_capacity(username.len() * 6 + 1024));
     body.extend_from_slice(b"{\"username\":");
     write_json(&mut body, username);
     body.extend_from_slice(b",\"password\":");
     write_json(&mut body, password.get());
-    if replace {
-        body.extend_from_slice(b",\"substituir_conta\":true");
-    }
+    body.extend_from_slice(match creation {
+        Creation::First => b"",
+        Creation::Replace => b",\"substituir_conta\":true",
+        Creation::KeyLost => b",\"substituir_conta\":true,\"chave_perdida\":true",
+    });
     body.push(b'}');
     body
 }

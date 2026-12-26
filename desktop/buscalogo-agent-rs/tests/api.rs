@@ -301,19 +301,53 @@ fn so_troca_a_conta_que_perdeu_a_chave() {
     s.estado().conta = false;
     for chave in [None, Some("ok"), Some("novidade")] {
         s.estado().chave = chave;
-        assert!(c.replace_account("ana", &"senha-nova".into()).is_err(), "{chave:?}");
+        assert!(c.replace_account("ana", &"senha-nova".into(), KeyState::Missing).is_err(), "{chave:?}");
     }
     assert!(s.mudancas().is_empty());
     for chave in ["ausente", "danificada", "outra"] {
         (s.estado().conta, s.estado().chave) = (false, Some(chave));
-        let conta = c.replace_account("ana", &"senha-nova".into()).unwrap();
+        let conta = c.replace_account("ana", &"senha-nova".into(), KeyState::Missing).unwrap();
         assert!(conta.logged_in && conta.key == KeyState::Good);
         let enviado = s.mudancas().pop().unwrap();
         assert_eq!(
             enviado.corpo,
-            json!({ "username": "ana", "password": "senha-nova", "substituir_conta": true })
+            json!({ "username": "ana", "password": "senha-nova", "substituir_conta": true, "chave_perdida": true })
         );
     }
+
+    // A chave voltou entre a conferência e o envio: o Agent recusa a troca.
+    (s.estado().conta, s.estado().chave) = (false, Some("ok"));
+    let antes = s.mudancas().len();
+    s.estado().falhas = vec![("/api/account/me", 200, r#"{"has_account":true,"chave":"ausente"}"#.into())];
+    let erro = c.replace_account("bia", &"senha-nova".into(), KeyState::Missing).unwrap_err();
+    assert_eq!(erro.to_string(), "A conta deste computador está funcionando; nada foi trocado. Entre nela.");
+    assert_eq!(s.mudancas().len(), antes + 1);
+    assert_eq!(s.estado().cadastro.as_ref().unwrap().0, "ana");
+}
+
+#[test]
+fn chave_sem_cadastro_tem_aviso_e_envio_proprios() {
+    let s = Servidor::novo();
+    let c = cliente(&s);
+    (s.estado().conta, s.estado().cadastro, s.estado().chave) = (false, None, Some("sem_cadastro"));
+    let conta = c.account().unwrap();
+    assert!(!conta.has_account && conta.key == KeyState::Unregistered);
+    let senha = || "senha-nova".into();
+    // Nem a criação comum, nem a confirmação de outro aviso, nem recuperar sem aceitar a troca.
+    assert_eq!(c.create_account("bia", &senha()).unwrap_err(), ApiError::KeyLost(KeyState::Unregistered));
+    assert!(c.replace_account("bia", &senha(), KeyState::Missing).is_err());
+    assert!(c.restore(&copia("bia"), &senha(), false).is_err());
+    assert!(s.mudancas().is_empty());
+    assert!(c.replace_account("bia", &senha(), KeyState::Unregistered).unwrap().logged_in);
+    assert_eq!(
+        s.mudancas()[0].corpo,
+        json!({ "username": "bia", "password": "senha-nova", "substituir_conta": true })
+    );
+
+    // Sem o campo não se sabe se há uma chave: nada de troca.
+    (s.estado().conta, s.estado().cadastro, s.estado().chave) = (false, None, None);
+    assert!(c.replace_account("bia", &senha(), KeyState::Unregistered).is_err());
+    assert_eq!(s.mudancas().len(), 1);
 }
 
 #[test]

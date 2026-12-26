@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-use crate::api::models::{Account, Availability, Mesh, Status, Update};
+use crate::api::models::{Account, Availability, KeyState, Mesh, Status, Update};
 use crate::api::{ApiError, Client};
 use crate::domains::{Portfolio, Sources, Step, answers};
 use crate::secret::{Backup, Password};
@@ -124,8 +124,8 @@ impl Service {
         self.account(AccountChange::Created, move |c| c.create_account(&username, &password));
     }
 
-    pub fn replace_account(&self, username: String, password: Password) {
-        self.account(AccountChange::Created, move |c| c.replace_account(&username, &password));
+    pub fn replace_account(&self, username: String, password: Password, seen: KeyState) {
+        self.account(AccountChange::Created, move |c| c.replace_account(&username, &password, seen));
     }
 
     pub fn sign_in(&self, username: String, password: Password) {

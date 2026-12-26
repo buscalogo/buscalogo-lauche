@@ -4,6 +4,7 @@ use egui::{Sense, TextureHandle, Ui, vec2};
 use fastframe_ui::{Alert, Button, GroupBox, Icon, Label, Picker, TextRole, Toggle, picker_styles, tokens};
 
 use super::widgets::{Tone, column, hint, mascot, muted, page, rule, state};
+use crate::api::models::KeyState;
 use crate::config::{Appearance, Config};
 use crate::service::Overview;
 
@@ -117,6 +118,11 @@ fn facts(o: &Overview, config: &Config) -> [Fact; 4] {
         Some(a) if a.logged_in => {
             (Tone::Good, a.user.username.clone(), "A chave dos seus domínios está neste computador")
         }
+        Some(a) if a.key == KeyState::Unregistered => (
+            Tone::Attention,
+            "Chave sem conta".to_owned(),
+            "Há uma chave aqui, mas não a conta dela. Veja em Minha conta",
+        ),
         Some(a) if a.key.lost() => {
             (Tone::Bad, "Sem a chave".to_owned(), "Para voltar a usá-la, recupere a conta em Minha conta")
         }
@@ -188,7 +194,7 @@ pub fn show(ui: &mut Ui, o: &Overview, picture: &TextureHandle, tray: bool, conf
         if let Some(a) = o.account.as_ref().filter(|a| !a.logged_in && !a.account_disabled) {
             ui.add_space(4.0);
             let label = match a {
-                a if a.key.lost() => "Recuperar a conta",
+                a if a.key.unusable() => "Recuperar a conta",
                 a if a.has_account => "Entrar na conta",
                 _ => "Criar minha conta",
             };

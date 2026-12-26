@@ -14,7 +14,7 @@ use crate::secret::{Backup, PASSWORD_MAX, Password};
 use crate::service::{AccountChange, Service};
 
 const FIELD: f32 = 320.0;
-/// O que a pessoa escreve para trocar uma conta sem chave por outra.
+/// O que a pessoa escreve para criar outra conta no lugar da que está aqui.
 const WORD: &str = "TROCAR";
 const RESTORE: &str = "Usar a cópia de segurança";
 
@@ -27,8 +27,9 @@ pub struct AccountView {
     reveal: bool,
     /// Recuperar pela cópia de segurança, em vez de entrar ou criar.
     restoring: bool,
-    /// Criar outra conta no lugar da que perdeu a chave.
-    starting_over: bool,
+    /// Criar outra conta no lugar da que não pode ser usada, e a situação da
+    /// chave no aviso mostrado.
+    starting_over: Option<KeyState>,
     /// A palavra que confirma a troca da conta.
     word: String,
     /// O Agent recusou a entrada por causa da chave: a saída é a cópia.
@@ -138,9 +139,13 @@ impl AccountView {
                 }
                 Some(a) if a.logged_in => self.signed_in(ui, a, service, config, &mut out),
                 Some(a) if self.restoring => self.restore(ui, a, service),
-                // Só com a chave perdida, mesmo que a pessoa já estivesse na tela.
-                Some(a) if a.key.lost() && self.starting_over => self.start_over(ui, service),
-                Some(a) if a.key.lost() => self.key_lost(ui, a.key),
+                // Se a situação mudar com a tela aberta, o aviso lido não vale mais.
+                Some(a)
+                    if a.key.unusable() && self.starting_over.is_some_and(|k| k.lost() == a.key.lost()) =>
+                {
+                    self.start_over(ui, a.key, service);
+                }
+                Some(a) if a.key.unusable() => self.key_lost(ui, a.key),
                 Some(a) if a.has_account => self.sign_in(ui, service),
                 Some(_) => self.create(ui, service),
             }
@@ -281,53 +286,74 @@ impl AccountView {
 
     /// A conta existe, mas não abre com o que está neste computador.
     fn key_lost(&mut self, ui: &mut Ui, key: KeyState) {
+        // Voltar a criar outra conta começa do zero, com o aviso certo.
+        if self.starting_over.is_some() && !self.busy {
+            self.forget(Some(ui.ctx()));
+        }
         let title = match key {
             KeyState::Damaged => "A chave da sua conta está danificada",
             KeyState::Foreign => "A chave deste computador é de outra conta",
+            KeyState::Unregistered => "Há uma chave sem conta neste computador",
             _ => "A chave da sua conta não está neste computador",
+        };
+        let text = if key == KeyState::Unregistered {
+            "A chave prova de quem são os domínios, mas a conta dela não está cadastrada aqui. Se você tem o \
+             arquivo da cópia de segurança, ele é o melhor caminho: traz de volta a conta e os domínios."
+        } else {
+            "A chave prova que os domínios são seus. Sem a chave certa não dá para entrar, nem com a senha. \
+             Seus domínios continuam registrados: para voltar a usá-los, recupere a conta com o arquivo da \
+             cópia de segurança."
         };
         GroupBox::new().fill().show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.add(Label::new(title).font(TextRole::Title3));
-            muted(
-                ui,
-                "A chave prova que os domínios são seus. Sem a chave certa não dá para entrar, nem com a senha. \
-                 Seus domínios continuam registrados: para voltar a usá-los, recupere a conta com o arquivo da \
-                 cópia de segurança.",
-            );
+            muted(ui, text);
             hint(ui, "O nome dele começa com buscalogo-backup. Procure em Downloads e nos seus pen drives.");
             ui.add_space(4.0);
             self.restore_button(ui, Button::primary(RESTORE));
         });
         ui.add_space(10.0);
         ui.add(Label::new("Não tem a cópia de segurança?").font(TextRole::Headline));
-        hint(ui, "Você pode criar outra conta, mas ela não recebe os domínios da anterior.");
+        hint(
+            ui,
+            if key == KeyState::Unregistered {
+                "Você pode criar outra conta, mas ela não recebe os domínios dessa chave."
+            } else {
+                "Você pode criar outra conta, mas ela não recebe os domínios da anterior."
+            },
+        );
         if ui.add(Button::new("Não tenho a cópia: criar outra conta").disabled(self.busy)).clicked() {
             self.forget(Some(ui.ctx()));
-            self.starting_over = true;
+            self.starting_over = Some(key);
         }
     }
 
-    fn start_over(&mut self, ui: &mut Ui, service: &Service) {
+    fn start_over(&mut self, ui: &mut Ui, key: KeyState, service: &Service) {
         if ui.add(Button::ghost("← Voltar").small().disabled(self.busy)).clicked() {
             self.forget(Some(ui.ctx()));
             return;
         }
+        let loss = if key == KeyState::Unregistered {
+            "A chave que está neste computador deixa de ser usada; o BuscaLogo só guarda uma cópia dela. Se \
+             houver domínios ligados a essa chave, eles não passam para a conta nova. O caminho certo para \
+             tê-los de volta é a cópia de segurança."
+        } else {
+            "Os domínios da conta anterior ficam sem dono neste computador. A conta nova não consegue \
+             mudá-los nem transferi-los, e os sites deles podem parar de abrir. Eles só voltam com a \
+             cópia de segurança da conta anterior."
+        };
         let mut send = false;
         GroupBox::new().fill().show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.add(Label::new("Criar outra conta").font(TextRole::Title3));
-            ui.add(
-                Alert::warning(
-                    "Os domínios da conta anterior ficam sem dono neste computador. A conta nova não consegue \
-                     mudá-los nem transferi-los, e os sites deles podem parar de abrir. Eles só voltam com a \
-                     cópia de segurança da conta anterior.",
-                )
-                .title("O que você perde"),
-            );
+            ui.add(Alert::warning(loss).title("O que você perde"));
             ui.add_space(4.0);
             self.username(ui);
-            hint(ui, "Pode ser o mesmo de antes.");
+            if key.lost() {
+                hint(ui, "Pode ser o mesmo de antes.");
+            } else {
+                hint(ui, "Letras sem acento, números, ponto, hífen e sublinhado.");
+            }
             self.new_password(ui);
             ui.add_space(4.0);
             let label = format!("Para confirmar, escreva {WORD}");
@@ -347,7 +373,7 @@ impl AccountView {
                 Some(problem) => self.error = Some(problem.to_owned()),
                 None => {
                     self.word.clear();
-                    service.replace_account(username, self.send(ui));
+                    service.replace_account(username, self.send(ui), key);
                 }
             }
         }
@@ -397,10 +423,13 @@ impl AccountView {
                 enter = self.new_password(ui);
                 if replaces {
                     ui.add_space(4.0);
-                    ui.add(Alert::warning(
+                    ui.add(Alert::warning(if account.key == KeyState::Unregistered {
+                        "Este computador já tem uma chave. Se a do arquivo for outra, os domínios da que está \
+                         aqui só voltam com a cópia de segurança dela."
+                    } else {
                         "Este computador já tem uma conta. Se a do arquivo for outra, a que está aqui \
-                         só volta com a cópia de segurança dela.",
-                    ));
+                         só volta com a cópia de segurança dela."
+                    }));
                     let agree = Toggle::new(&mut self.replace, "Entendi, pode usar a conta do arquivo");
                     ui.add(agree.disabled(self.busy));
                 }

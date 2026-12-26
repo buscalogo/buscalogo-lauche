@@ -164,7 +164,7 @@ fn conta(e: &Estado) -> Value {
         "ok": true, "has_account": e.cadastro.is_some(), "logged_in": e.conta,
         "user": if e.conta { usuario } else { Value::Null },
     });
-    if let Some(chave) = e.chave.filter(|_| e.cadastro.is_some()) {
+    if let Some(chave) = e.chave.filter(|c| e.cadastro.is_some() != (*c == "sem_cadastro")) {
         me["chave"] = json!(if e.conta { "ok" } else { chave });
     }
     me
@@ -254,8 +254,16 @@ fn responder(e: &mut Estado, p: &Pedido) -> (u16, Value) {
             } else if caminho.ends_with("import") {
                 e.cadastro = Some((texto(&p.corpo["backup"]["user"]["username"]), senha));
             } else {
-                let existe = e.chave.is_some() && e.cadastro.is_some();
-                if existe && p.corpo["substituir_conta"] != true {
+                let existe = e.chave.is_some() && (e.cadastro.is_some() || e.chave == Some("sem_cadastro"));
+                let troca = p.corpo["substituir_conta"] == true;
+                if troca && p.corpo["chave_perdida"] == true && e.chave == Some("ok") {
+                    let texto = "a chave desta conta está funcionando";
+                    return (
+                        409,
+                        json!({ "ok": false, "error": texto, "conta_existente": true, "chave": "ok" }),
+                    );
+                }
+                if existe && !troca {
                     let texto = "este computador já tem uma conta";
                     return (409, json!({ "ok": false, "error": texto, "conta_existente": true }));
                 }

@@ -354,6 +354,7 @@ fn sem_a_chave_oferece_a_copia_e_outra_conta() {
     let enviado = s.mudancas();
     assert_eq!(enviado.len(), 1);
     assert_eq!(enviado[0].corpo["substituir_conta"], true);
+    assert_eq!(enviado[0].corpo["chave_perdida"], true);
 }
 
 #[test]
@@ -435,4 +436,49 @@ fn senha_no_destino_nao_aparece_nem_e_copiada() {
         assert_eq!(t.tem("O mesmo que outro endereço"), chave.is_none());
         assert!(s.mudancas().is_empty());
     }
+}
+
+#[test]
+fn chave_sem_cadastro_oferece_a_copia_e_outra_conta() {
+    let s = Servidor::novo();
+    (s.estado().conta, s.estado().cadastro, s.estado().chave) = (false, None, Some("sem_cadastro"));
+    let mut t = Tela::nova(&s.url);
+    t.espera("Chave sem conta");
+    t.clica("Meus domínios");
+    t.espera("Falta a conta desta chave");
+    t.clica("Ir para Minha conta");
+    t.espera("Há uma chave sem conta neste computador");
+    assert!(t.tem("Usar a cópia de segurança") && !t.tem("Criar minha conta"));
+    t.clica("Não tenho a cópia: criar outra conta");
+    t.espera("Se houver domínios ligados a essa chave");
+    t.escreve("Para confirmar, escreva TROCAR", "TROCAR");
+
+    // Outro aviso passa a valer: a confirmação anterior não serve.
+    (s.estado().cadastro, s.estado().chave) = (Some(("ana".into(), "x".into())), Some("ausente"));
+    t.espera("A chave da sua conta não está neste computador");
+    (s.estado().cadastro, s.estado().chave) = (None, Some("sem_cadastro"));
+    t.espera("Há uma chave sem conta neste computador");
+    t.clica("Não tenho a cópia: criar outra conta");
+    t.escreve("Nome de usuário", "bia");
+    t.escreve("Senha nova", "senha-da-bia");
+    t.escreve("Repita a senha", "senha-da-bia");
+    t.clica("Criar outra conta");
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(s.mudancas().is_empty(), "falta escrever a palavra de novo");
+    t.escreve("Para confirmar, escreva TROCAR", "trocar");
+    t.clica("Criar outra conta");
+    t.espera("Você entrou como bia");
+    let corpo = &s.mudancas()[0].corpo;
+    assert_eq!(corpo["substituir_conta"], true);
+    assert!(corpo.get("chave_perdida").is_none());
+}
+
+#[test]
+fn sem_cadastro_e_sem_a_situacao_da_chave_so_cria_a_primeira() {
+    let s = Servidor::novo();
+    (s.estado().conta, s.estado().cadastro, s.estado().chave) = (false, None, None);
+    let mut t = Tela::nova(&s.url);
+    t.clica("Criar minha conta");
+    t.espera("Já tem uma conta em outro computador?");
+    assert!(!t.tem("criar outra conta"));
 }
