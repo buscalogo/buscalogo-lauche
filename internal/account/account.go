@@ -287,7 +287,7 @@ func (s *Service) temConta() (bool, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false, fmt.Errorf("conferir se já existe uma conta: %w", err)
 	}
-	return s.HasAccount(), nil
+	return s.TemCadastro()
 }
 
 // trocaChave é variável só para o teste simular uma falha do disco.
@@ -394,19 +394,14 @@ func (s *Service) situacaoDaChave() string {
 	return "ok"
 }
 
-// chaveSemCadastro diz se há um arquivo de chave, bom ou não, e nenhum cadastro. Nesse estado
-// Register recusa sem a confirmação, embora HasAccount seja falso. Com o CouchDB fora do ar não dá
-// para saber: o cadastro pode estar lá.
-func (s *Service) chaveSemCadastro() bool {
+// temArquivoDeChave diz se há um arquivo de chave, bom ou não. Na dúvida, há.
+func temArquivoDeChave() bool {
 	path, err := keyPath()
 	if err != nil {
 		return false
 	}
-	if _, err := os.Lstat(path); err != nil {
-		return false
-	}
-	docs, err := s.cadastros()
-	return err == nil && len(docs) == 0
+	_, err = os.Lstat(path)
+	return !errors.Is(err, os.ErrNotExist)
 }
 
 func readPrivateKey() (ed25519.PrivateKey, error) {
@@ -873,59 +868,67 @@ func (s *Service) Logout() {
 	s.clearSession()
 }
 
-// HasAccount indica se já existe pelo menos um usuário cadastrado.
-func (s *Service) HasAccount() bool {
+// ErrContaIndisponivel: o banco de dados não respondeu, e por isso não se sabe se há uma conta.
+var ErrContaIndisponivel = errors.New("o banco de dados da conta ainda não respondeu")
+
+// TemCadastro diz se já existe pelo menos um usuário cadastrado. O erro quer dizer "não se sabe":
+// na partida o CouchDB demora a responder, e isso não é falta de conta.
+func (s *Service) TemCadastro() (bool, error) {
 	if s == nil {
-		return false
+		return false, ErrContaIndisponivel
 	}
 	if hasUserFile() {
-		return true
+		return true, nil
 	}
-	if !s.useCouch() {
-		return false
+	if s.useCouch() {
+		_ = s.cdb.EnsureDB(usersDB)
 	}
-	_ = s.cdb.EnsureDB(usersDB)
-	rows, err := s.cdb.ListDocsPaged(usersDB, "user_", "user_\ufff0", 20, 0)
+	docs, err := s.cadastros()
 	if err != nil {
-		return false
+		return false, ErrContaIndisponivel
 	}
-	for _, row := range rows {
-		var doc userDoc
-		if json.Unmarshal(row.Doc, &doc) != nil {
-			continue
-		}
-		if doc.DocType == "user" && doc.UserID != "" {
-			return true
-		}
+	return len(docs) > 0, nil
+}
+
+// Situacao devolve o que se pode dizer da conta deste computador a quem ainda não entrou.
+// setup_required só vem verdadeiro quando é certo que não há conta nem chave. Sem o banco de dados,
+// has_account não vem, e conta_indisponivel diz que é preciso perguntar de novo.
+func (s *Service) Situacao() map[string]any {
+	out := map[string]any{"logged_in": false, "setup_required": false, "login_required": false, "locked": true}
+	tem, err := s.TemCadastro()
+	if err != nil {
+		out["conta_indisponivel"] = true
+		out["error"] = ErrContaIndisponivel.Error()
+		return out
 	}
-	return false
+	out["has_account"] = tem
+	out["login_required"] = tem
+	out["setup_required"] = !tem && !temArquivoDeChave()
+	return out
 }
 
 // Me devolve status da conta + serverId.
 func (s *Service) Me() map[string]any {
 	s.RestoreSession()
 	serverID, _ := s.EnsureServerID()
-	has := s.HasAccount()
-	loggedIn := s.Current() != nil
-	out := map[string]any{
-		"server_id":      serverID,
-		"has_account":    has,
-		"logged_in":      loggedIn,
-		"setup_required": !has,
-		"login_required": has && !loggedIn,
-		"locked":         !loggedIn,
-		"storage":        s.StorageBackend(),
-	}
-	if loggedIn {
-		out["chave"] = "ok"
-	} else if has {
-		out["chave"] = s.situacaoDaChave()
-	} else if s.chaveSemCadastro() {
-		out["chave"] = "sem_cadastro"
-	}
+	out := s.Situacao()
+	out["server_id"] = serverID
+	out["storage"] = s.StorageBackend()
 	if u := s.Current(); u != nil {
+		// Quem está dentro tem conta, mesmo que o banco tenha parado depois.
+		delete(out, "conta_indisponivel")
+		delete(out, "error")
+		out["has_account"], out["logged_in"] = true, true
+		out["setup_required"], out["login_required"], out["locked"] = false, false, false
+		out["chave"] = "ok"
 		out["user"] = u
 		out["signing"] = true
+		return out
+	}
+	if tem, sabe := out["has_account"].(bool); tem {
+		out["chave"] = s.situacaoDaChave()
+	} else if sabe && out["setup_required"] == false {
+		out["chave"] = "sem_cadastro" // há um arquivo de chave e nenhum cadastro
 	}
 	return out
 }

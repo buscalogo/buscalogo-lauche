@@ -20,7 +20,7 @@ func TestRegisterFileBackend(t *testing.T) {
 	if s.StorageBackend() != "file" {
 		t.Fatalf("storage=%s", s.StorageBackend())
 	}
-	if s.HasAccount() {
+	if tem, err := s.TemCadastro(); err != nil || tem {
 		t.Fatal("não deveria ter conta")
 	}
 
@@ -31,7 +31,7 @@ func TestRegisterFileBackend(t *testing.T) {
 	if user == nil || user.Username != "akira" || token == "" {
 		t.Fatalf("user/token inválidos: %+v %q", user, token)
 	}
-	if !s.HasAccount() {
+	if tem, err := s.TemCadastro(); err != nil || !tem {
 		t.Fatal("HasAccount=false após register")
 	}
 	sid, err := s.EnsureServerID()

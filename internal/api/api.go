@@ -997,13 +997,13 @@ func (s *Server) handleAccountMe(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.account == nil {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":             true,
-			"logged_in":      false,
-			"has_account":    false,
-			"setup_required": true,
-			"login_required": false,
-			"locked":         true,
-			"error":          "serviço de conta indisponível",
+			"ok":                 true,
+			"logged_in":          false,
+			"setup_required":     false, // não se sabe se há conta: has_account não vem
+			"login_required":     false,
+			"locked":             true,
+			"conta_indisponivel": true,
+			"error":              "serviço de conta indisponível",
 		})
 		return
 	}
@@ -1011,15 +1011,9 @@ func (s *Server) handleAccountMe(w http.ResponseWriter, r *http.Request) {
 	// Num servidor aberto à rede, quem não entrou só fica sabendo que precisa entrar: a sessão que
 	// está ativa é de outra pessoa.
 	if !s.fromPanel(r) {
-		has := s.account.HasAccount()
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":             true,
-			"logged_in":      false,
-			"has_account":    has,
-			"setup_required": !has,
-			"login_required": has,
-			"locked":         true,
-		})
+		me := s.account.Situacao()
+		me["ok"] = true
+		writeJSON(w, http.StatusOK, me)
 		return
 	}
 	// Sessão persistida conta como logada mesmo sem cookie (Neutralino perde cookie no restart).
