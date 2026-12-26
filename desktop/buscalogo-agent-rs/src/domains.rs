@@ -258,11 +258,28 @@ impl Portfolio {
         }
     }
 
-    /// Endereços que podem servir de modelo para "o mesmo que outro".
-    pub fn twins(&self, d: &Domain, host: &str) -> Vec<String> {
+    /// Endereços que podem servir de modelo para "o mesmo que outro", e os que
+    /// só não podem por causa da senha escondida no destino.
+    pub fn twins(&self, d: &Domain, host: &str) -> (Vec<String>, Vec<String>) {
         let mut hosts = self.hosts(d);
         hosts.retain(|h| h != host && matches!(self.opens(d, h), Opens::Program(_) | Opens::Elsewhere(_)));
-        hosts
+        hosts.into_iter().partition(|h| self.copy_target(d, host, h).is_ok())
+    }
+
+    /// O destino que `host` recebe para abrir o mesmo que `twin`.
+    fn copy_target(&self, d: &Domain, host: &str, twin: &str) -> Result<Option<String>, String> {
+        let target = self.site(twin).and_then(|s| s.target.clone());
+        if !target.as_deref().is_some_and(masked) {
+            return Ok(target);
+        }
+        // Se já abre o mesmo, o Agent mantém a senha que guardou para ele.
+        let follows = d.values(host).contains(&(RecordKind::Alias, twin));
+        if follows && self.site(host).is_some_and(|s| s.target == target) {
+            return Ok(target);
+        }
+        Err(format!(
+            "O programa de {twin} usa uma senha, e esta janela não consegue copiá-la. Faça a mudança no painel completo, escrevendo a senha de novo."
+        ))
     }
 
     /// Traduz a escolha em mudanças de site e de DNS, só do que mudou.
@@ -271,6 +288,12 @@ impl Portfolio {
         let mut target = None;
         // `None` mantém os registros do nome.
         let mut values: Option<Vec<(RecordKind, String)>> = None;
+        // Escrever o nome de um endereço do próprio domínio dá no mesmo.
+        let same = match choice {
+            Choice::Name(name) if self.hosts(d).contains(name) => Some(Choice::SameAs(name.clone())),
+            _ => None,
+        };
+        let choice = same.as_ref().unwrap_or(choice);
         match choice {
             Choice::Program(t) => {
                 if self.address.is_empty() {
@@ -285,7 +308,7 @@ impl Portfolio {
                 values = Some(vec![(RecordKind::Alias, twin.clone())]);
                 // Quem atende precisa conhecer os dois nomes, então o programa
                 // é ligado também neste.
-                target = self.site(twin).and_then(|s| s.target.clone());
+                target = self.copy_target(d, host, twin)?;
             }
             Choice::Name(name) => values = Some(vec![(RecordKind::Alias, name.clone())]),
             Choice::Address(a) => values = Some(vec![(RecordKind::Address, a.clone())]),
@@ -352,7 +375,13 @@ impl Portfolio {
         let raw = raw.trim();
         let raw = if raw.parse::<u32>().is_ok() { format!("127.0.0.1:{raw}") } else { raw.to_owned() };
         let raw = if raw.contains("://") { raw } else { format!("http://{raw}") };
-        if raw.contains(['@', '?', '#', ' ']) {
+        if raw.contains('@') {
+            return Err(
+                "Esta janela não guarda usuário e senha no endereço. Para isso, use o painel completo."
+                    .into(),
+            );
+        }
+        if raw.contains(['?', '#', ' ']) {
             return Err(HELP.into());
         }
         let uri: ureq::http::Uri = raw.parse().map_err(|_| HELP)?;
@@ -410,14 +439,38 @@ pub fn split_target(target: &str) -> Option<(String, u16, String)> {
     Some((uri.host()?.to_owned(), port, uri.path().trim_end_matches('/').to_owned()))
 }
 
+/// O Agent escondeu uma senha deste destino? É assim que ele a devolve desde a
+/// versão 0.1.34, em `http://ana:***@…` ou `?token=***`.
+fn masked(target: &str) -> bool {
+    const MASK: &str = "***";
+    let (base, query) = target.split_once('?').unwrap_or((target, ""));
+    let in_query = query.split(['&', '#']).any(|p| p.split_once('=').is_some_and(|(_, v)| v == MASK));
+    in_query || login(base).is_some_and(|l| l.ends_with(&format!(":{MASK}")))
+}
+
+/// O `usuário:senha` de um destino.
+fn login(target: &str) -> Option<&str> {
+    let authority = target.split_once("://")?.1.split(['/', '?', '#']).next()?;
+    authority.rsplit_once('@').map(|(login, _)| login)
+}
+
+/// O destino traz usuário, senha ou outro dado que esta janela não edita, à
+/// vista ou não? Então ele não vai para a tela.
+pub fn has_secret(target: &str) -> bool {
+    login(target).is_some() || target.contains('?')
+}
+
 /// O destino é um programa simples deste computador, só com a porta?
 pub fn local_port(target: &str) -> Option<u16> {
+    if has_secret(target) {
+        return None;
+    }
     let (host, port, path) = split_target(target)?;
     let local = target.starts_with("http://") && path.is_empty() && is_local_name(&host);
     local.then_some(port)
 }
 
-fn is_local_name(host: &str) -> bool {
+pub fn is_local_name(host: &str) -> bool {
     host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost")
 }
 
@@ -693,7 +746,7 @@ mod tests {
             vec![site("loja.bl", program, true), site("www.loja.bl", program, true)],
         );
         let d = &p.domains[0];
-        assert_eq!(p.twins(d, "www.loja.bl"), ["loja.bl"]);
+        assert_eq!(p.twins(d, "www.loja.bl").0, ["loja.bl"]);
         let steps = p.plan(d, "app.loja.bl", &Choice::SameAs("loja.bl".into())).unwrap();
         assert!(
             matches!(&steps[0], Step::SaveSite { host, target, .. } if host == "app.loja.bl" && target == program)
@@ -711,6 +764,58 @@ mod tests {
         assert!(dns(&steps).txt.is_empty());
         let off = p.switch("loja.bl", false);
         assert_eq!(off, [Step::SaveSite { host: "loja.bl".into(), target: program.into(), enabled: false }]);
+    }
+
+    #[test]
+    fn senha_escondida_nunca_vai_para_outro_endereco() {
+        const HIDDEN: &str = "http://ana:***@192.168.0.40:8080";
+        let p = portfolio(
+            &["bl1 www ALIAS loja.bl", "bl1 velho ALIAS loja.bl", "bl1 app AAAA 205:1::1"],
+            vec![
+                site("loja.bl", HIDDEN, true),
+                site("WWW.loja.bl", HIDDEN, false),
+                site("velho.loja.bl", "http://ana:***@192.168.0.41:8080", true),
+                site("app.loja.bl", "http://127.0.0.1:3000", true),
+            ],
+        );
+        let d = &p.domains[0];
+        assert_eq!(p.opens(d, "loja.bl").describe(), "Abre o aparelho 192.168.0.40, porta 8080");
+
+        // Copiar levaria a máscara no lugar da senha.
+        let lists = |usable: &str, hidden: &str| (vec![usable.to_owned()], vec![hidden.to_owned()]);
+        assert_eq!(p.twins(d, "novo.loja.bl"), lists("app.loja.bl", "loja.bl"));
+        for host in ["novo.loja.bl", "app.loja.bl", "velho.loja.bl"] {
+            for choice in [Choice::SameAs("loja.bl".into()), Choice::Name("loja.bl".into())] {
+                assert!(p.plan(d, host, &choice).unwrap_err().contains("senha"), "{host}");
+            }
+        }
+        // Quem já abre o mesmo pode salvar de novo: o Agent mantém a senha.
+        assert_eq!(p.twins(d, "www.loja.bl").0, ["loja.bl", "app.loja.bl"]);
+        let kept = |enabled| Step::SaveSite { host: "WWW.loja.bl".into(), target: HIDDEN.into(), enabled };
+        assert_eq!(p.plan(d, "www.loja.bl", &Choice::SameAs("loja.bl".into())).unwrap()[0], kept(true));
+        // Ligar e desligar também devolve o mesmo destino, no mesmo endereço.
+        assert_eq!(p.switch("www.loja.bl", true), [kept(true)]);
+
+        // Trocar o destino manda só o que foi escrito.
+        let new = p.parse_target("192.168.0.40:9000").unwrap();
+        let steps = p.plan(d, "loja.bl", &Choice::Program(new)).unwrap();
+        assert!(!format!("{steps:?}").contains("***"), "{steps:?}");
+    }
+
+    #[test]
+    fn reconhece_senha_no_destino() {
+        for t in ["http://a:***@h:1", "http://h/x?token=***", "http://h/?a=1&senha=***#x"] {
+            assert!(masked(t) && has_secret(t), "{t}");
+        }
+        // Até a versão 0.1.33 a senha vem à vista: pode ser copiada, não mostrada.
+        for t in ["http://a:b@h:1", "http://a:b@127.0.0.1:1", "http://h/?token=b"] {
+            assert!(!masked(t) && has_secret(t) && local_port(t).is_none(), "{t}");
+        }
+        for t in ["http://h:1", "http://h/***", "http://h/a@b"] {
+            assert!(!masked(t) && !has_secret(t), "{t}");
+        }
+        let p = Portfolio::default();
+        assert!(p.parse_target("http://ana:***@10.0.0.1:80").unwrap_err().contains("painel completo"));
     }
 
     #[test]

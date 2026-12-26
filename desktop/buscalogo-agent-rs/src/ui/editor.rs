@@ -1,10 +1,13 @@
 //! Formulário "O que abre neste endereço?".
 
 use egui::Ui;
-use fastframe_ui::{Button, GroupBox, Input, Label, Picker, PickerOption, TextRole, picker_styles};
+use fastframe_ui::{Alert, Button, GroupBox, Input, Label, Picker, PickerOption, TextRole, picker_styles};
 
 use super::widgets::{Tone, hint, state};
-use crate::domains::{Choice, Domain, Opens, Portfolio, local_port, mesh_address, valid_host, valid_name};
+use crate::domains::{
+    Choice, Domain, Opens, Portfolio, has_secret, is_local_name, local_port, mesh_address, split_target,
+    valid_host, valid_name,
+};
 
 /// As opções da pergunta.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,6 +30,10 @@ pub struct Form {
     remote: String,
     twins: Vec<String>,
     twin: String,
+    /// Endereços que ficaram fora da lista por terem senha no destino.
+    uncopied: Vec<String>,
+    /// O destino atual tem uma senha, que não vai para a tela.
+    secret: bool,
     /// Portas em que há um programa respondendo.
     pub found: Vec<u16>,
     pub error: Option<String>,
@@ -49,7 +56,7 @@ impl Form {
     pub fn new(p: &Portfolio, d: &Domain, host: Option<&str>) -> Self {
         let apex = host == Some(d.name());
         let opens = host.map_or(Opens::Nothing, |h| p.opens(d, h));
-        let twins = p.twins(d, host.unwrap_or_default());
+        let (twins, uncopied) = p.twins(d, host.unwrap_or_default());
         let mut kinds = vec![Kind::Here, Kind::Lan];
         if !apex && !twins.is_empty() {
             kinds.push(Kind::Same);
@@ -67,6 +74,8 @@ impl Form {
             remote: String::new(),
             twin: twins.first().cloned().unwrap_or_default(),
             twins,
+            uncopied,
+            secret: matches!(&opens, Opens::Program(t) if has_secret(t)),
             kinds,
             found: Vec::new(),
             error: None,
@@ -76,6 +85,12 @@ impl Form {
             fresh: true,
         };
         match opens {
+            // Os campos ficam vazios: salvar de novo perderia a senha.
+            Opens::Program(target) if has_secret(&target) => {
+                if !split_target(&target).is_some_and(|(host, ..)| is_local_name(&host)) {
+                    form.kind = Kind::Lan;
+                }
+            }
             Opens::Program(target) => match local_port(&target) {
                 Some(port) => form.port = port.to_string(),
                 None => {
@@ -203,7 +218,23 @@ impl Form {
                 self.error = None;
                 self.sure = None;
             }
+            if self.host.as_deref() != Some(d.name()) && !self.uncopied.is_empty() {
+                hint(
+                    ui,
+                    &format!(
+                        "Para abrir o mesmo que {}, use o painel completo: o programa tem uma senha, e esta janela não consegue copiá-la.",
+                        self.uncopied.join(" ou ")
+                    ),
+                );
+            }
             ui.add_space(4.0);
+            if self.secret {
+                ui.add(Alert::warning(
+                    "O programa atual usa uma senha, que não aparece aqui. Se você salvar outra escolha, ela é \
+                     esquecida. Para trocar só o endereço ou a senha, use o painel completo.",
+                ));
+                ui.add_space(4.0);
+            }
             submitted |= self.fields(ui, d, busy);
 
             match (&self.error, &self.checking) {
