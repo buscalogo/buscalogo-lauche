@@ -29,7 +29,7 @@ Daemon local de la red de búsqueda descentralizada [BuscaLogo](https://buscalog
 ### Instalar con `.deb`
 
 ```bash
-sudo dpkg -i buscalogo-agent_*_amd64.deb
+sudo apt install ./buscalogo-agent_*_amd64.deb
 buscalogo-agent
 ```
 

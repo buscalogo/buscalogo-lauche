@@ -31,7 +31,7 @@ Daemon local da rede de busca descentralizada [BuscaLogo](https://buscalogo.com)
 **Desktop** (janela nativa + bandeja; Ubuntu 22.04, Debian 12 ou mais novo):
 
 ```bash
-sudo dpkg -i buscalogo-agent_*_amd64.deb
+sudo apt install ./buscalogo-agent_*_amd64.deb
 buscalogo-agent
 ```
 

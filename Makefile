@@ -165,7 +165,7 @@ endef
 
 # Com WebView: mudam as dependências e o nome com que o sistema reconhece a janela.
 define ajusta-pacote
-@sed -i -e '/^Recommends: /d' -e 's/^Depends: .*/Depends: libappindicator3-1 | libayatana-appindicator3-1, libgtk-3-0, libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37, libnss3-tools/' \
+@sed -i -e '/^Recommends: /d' -e '/^Pre-Depends: /d' -e 's/^Depends: .*/Depends: libappindicator3-1 | libayatana-appindicator3-1, libgtk-3-0, libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37, libnss3-tools/' \
 	-e 's/interface desktop nativa\./interface desktop (Neutralinojs)./' $(DEB_DIR)/DEBIAN/control
 @sed -i 's/^StartupWMClass=.*/StartupWMClass=buscalogo-agent/' \
 	$(DEB_DIR)/usr/share/applications/buscalogo-agent.desktop $(DEB_DIR)/etc/xdg/autostart/buscalogo-agent.desktop
@@ -180,7 +180,7 @@ MSI_DIR := dist/msi-stage$(UI_SUFFIX)
 DEB_FILE = $(APP)_$(VERSION)_amd64$(UI_SUFFIX).deb
 
 desktop-rust:
-	$(if $(RUST_PRONTA),@echo ">> Janela já compilada",cd $(RUST_DIR) && $(CARGO) build --release --locked)
+	$(if $(RUST_PRONTA),@echo ">> Janela já compilada",cd $(RUST_DIR) && BUSCALOGO_VERSION=$(VERSION) $(CARGO) build --release --locked)
 	@./scripts/confere-janela-linux.sh $(RUST_EXE)
 
 desktop-rust-windows:

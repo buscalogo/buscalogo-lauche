@@ -31,7 +31,7 @@ Local daemon for the [BuscaLogo](https://buscalogo.com) decentralized search net
 **Desktop** (native window + system tray; Ubuntu 22.04, Debian 12 or newer):
 
 ```bash
-sudo dpkg -i buscalogo-agent_*_amd64.deb
+sudo apt install ./buscalogo-agent_*_amd64.deb
 buscalogo-agent
 ```
 
