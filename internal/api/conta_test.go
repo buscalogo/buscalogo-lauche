@@ -233,6 +233,49 @@ func TestJanelaDoAplicativoEOPainelLocal(t *testing.T) {
 	}
 }
 
+// Quem está na tela de espera não tem como entrar: o reparo é aceito sem sessão, mas só no painel
+// deste computador.
+func TestReparoDoBancoSoNoPainelLocal(t *testing.T) {
+	t.Setenv("BUSCALOGO_HOME", t.TempDir())
+	reparos := 0
+	antes := reparaCouch
+	reparaCouch = func(*couchdb.Service) error { reparos++; return nil }
+	t.Cleanup(func() { reparaCouch = antes })
+	const rede = "192.168.0.9:1"
+	for _, listen := range []string{"127.0.0.1:9970", "0.0.0.0:9970"} {
+		cfg := config.Default()
+		cfg.API.Listen, cfg.API.Token, cfg.CouchDB.Port = listen, "segredo", 1
+		s := New(cfg, nil, nil, nil, couchdb.New(cfg, logx.NewBuffer(8)), nil, account.New(nil, nil), nil, nil, nil, nil, nil, nil)
+		for _, c := range []struct {
+			nome, de string
+			cab      map[string]string
+			passa    bool
+		}{
+			{"janela", "", map[string]string{"Origin": painel, "Sec-Fetch-Site": "same-origin"}, true},
+			{"rede", rede, nil, false},
+			{"rede, com o token", rede, map[string]string{"Authorization": "Bearer segredo"}, true},
+			{"site", "", map[string]string{"Origin": "https://x.exemplo", "Sec-Fetch-Site": "cross-site"}, false},
+			{"site .bl", "", map[string]string{"Origin": "https://loja.bl"}, false},
+			{"formulário de um site", "", map[string]string{"Sec-Fetch-Site": "cross-site"}, false},
+			{"proxy", "", map[string]string{"X-Forwarded-For": "1.2.3.4"}, false},
+		} {
+			r := httptest.NewRequest("POST", "/api/couchdb/repair", nil)
+			r.Host, r.RemoteAddr = "127.0.0.1:9970", "127.0.0.1:1"
+			if c.de != "" {
+				r.RemoteAddr = c.de
+			}
+			for k, v := range c.cab {
+				r.Header.Set(k, v)
+			}
+			w, n := httptest.NewRecorder(), reparos
+			s.srv.Handler.ServeHTTP(w, r)
+			if (w.Code == 200) != c.passa || (reparos > n) != c.passa {
+				t.Errorf("%s, %s: %d %s", listen, c.nome, w.Code, w.Body)
+			}
+		}
+	}
+}
+
 // O painel, com uma página simulada: quem perdeu a chave acha a saída, e quem tem a chave boa não
 // a vê. Precisa do Node; sem ele é pulado.
 func TestPainelOfereceASaidaCerta(t *testing.T) {

@@ -210,6 +210,10 @@ func (s *Server) mutationPublicPath(path string) bool {
 	}
 }
 
+// reparoPath é a saída de quem não consegue entrar porque o banco não abre: no painel deste
+// computador, dispensa a sessão.
+const reparoPath = "/api/couchdb/repair"
+
 // mutationAuth exige Bearer (api.token) ou sessão de conta para mutações
 // quando a API está exposta fora de loopback.
 func (s *Server) mutationAuth(next http.Handler) http.Handler {
@@ -223,7 +227,7 @@ func (s *Server) mutationAuth(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if s.mutationPublicPath(r.URL.Path) {
+		if s.mutationPublicPath(r.URL.Path) || r.URL.Path == reparoPath && s.fromPanel(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -1472,8 +1476,18 @@ func (s *Server) handleCouchRegeneratePassword(w http.ResponseWriter, r *http.Re
 	})
 }
 
+// reparaCouch é variável para o teste não parar nem subir processo nenhum.
+var reparaCouch = (*couchdb.Service).RepairAndStart
+
 func (s *Server) handleCouchRepair(w http.ResponseWriter, r *http.Request) {
-	if err := s.couchdb.RepairAndStart(); err != nil {
+	if s.couchdb == nil {
+		writeErr(w, http.StatusServiceUnavailable, "banco de dados indisponível")
+		return
+	}
+	if err := reparaCouch(s.couchdb); errors.Is(err, couchdb.ErrReparando) {
+		writeErr(w, http.StatusConflict, "%v", err)
+		return
+	} else if err != nil {
 		writeErr(w, http.StatusInternalServerError, "%v", err)
 		return
 	}

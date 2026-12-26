@@ -1,6 +1,7 @@
 package couchdb
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,9 @@ import (
 )
 
 const watchdogInterval = 45 * time.Second
+
+// ErrReparando: já há um reparo em andamento (o automático, por exemplo).
+var ErrReparando = errors.New("o banco de dados já está sendo reparado; aguarde um pouco")
 
 // StartWatchdog verifica periodicamente e repara o CouchDB se estiver parado.
 func (s *Service) StartWatchdog() {
@@ -40,7 +44,12 @@ func (s *Service) needsRepair() bool {
 }
 
 // RepairAndStart limpa release quebrado, processos órfãos e sobe o CouchDB.
+// Dois reparos ao mesmo tempo derrubariam um o banco que o outro está subindo: o segundo é recusado.
 func (s *Service) RepairAndStart() error {
+	if !s.reparoMu.TryLock() {
+		return ErrReparando
+	}
+	defer s.reparoMu.Unlock()
 	if err := s.cleanupBrokenUserRelease(); err != nil {
 		s.buf.Warnf("couchdb", "limpeza release: %v", err)
 	}
