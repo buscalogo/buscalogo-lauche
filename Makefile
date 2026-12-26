@@ -30,7 +30,7 @@ ASSETS_DIR := assets/linux
 # Arquitetura dos binários embutidos (ygg/coredns): amd64 | arm64
 ASSET_ARCH ?= amd64
 
-.PHONY: all build build-dns desktop-dns-build deb-dns dns-windows build-windows build-agent-registry assets assets-couchdb run test vet fmt clean tidy dist deb deb-registry deb-agent-server release desktop desktop-icons desktop-neutralino desktop-run desktop-build desktop-build-windows msi-stage msi
+.PHONY: all build build-dns desktop-dns-build deb-dns dns-windows build-windows build-agent-registry assets assets-couchdb run test vet fmt clean tidy dist deb deb-registry deb-agent-server release desktop desktop-icons desktop-neutralino desktop-run desktop-build desktop-build-windows desktop-rust desktop-rust-windows msi-stage msi
 
 
 all: build
@@ -95,52 +95,133 @@ dist: build
 	@cd dist && tar -czf $(APP)-linux-amd64.tar.gz $(APP)
 	@echo ">> Distribuição portátil: dist/$(APP)-linux-amd64.tar.gz"
 
-deb: build desktop-icons desktop-neutralino
+# Janela que vai nos pacotes do Agent (deb e msi-stage): neutralino (padrão) ou rust.
+# Com UI=rust o resultado fica em arquivos e pastas à parte:
+#   make deb UI=rust        → dist/buscalogo-agent_VERSÃO_amd64-rust.deb
+#   make msi-stage UI=rust  → dist/msi-stage-rust/
+# O "-rust" no fim do nome também impede a atualização automática de pegar esse pacote.
+UI ?= neutralino
+RUST_DIR := desktop/buscalogo-agent-rs
+RUST_WIN := x86_64-pc-windows-gnu
+CARGO ?= cargo
+
+ifeq ($(UI),rust)
+UI_DEPS := desktop-rust
+UI_WIN_DEPS := desktop-rust-windows
+UI_SUFFIX := -rust
+UI_NAME := Rust
+
+define copia-janela-windows
+@mkdir -p $(WIN_DIR)
+@cp -f $(RUST_DIR)/target/$(RUST_WIN)/release/buscalogo-agent-ui.exe $(WIN_DIR)/buscalogo-agent.exe
+endef
+
+define copia-recursos-msi
+endef
+
+define prepara-janela
+endef
+
+define copia-janela
+@cp $(RUST_DIR)/target/release/buscalogo-agent-ui $(DEB_DIR)/opt/buscalogo/buscalogo-agent
+endef
+
+# Sem WebView: mudam as dependências e o nome com que o sistema reconhece a janela.
+define ajusta-pacote
+@sed -i -e 's/^Depends: .*/Depends: libc6 (>= 2.35), libdbus-1-3, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libgl1, libegl1, libxrender1, libwayland-client0, libwayland-egl1, libnss3-tools, xdg-utils\nRecommends: xdg-desktop-portal | zenity/' \
+	-e 's/(Neutralinojs)/(Rust)/' $(DEB_DIR)/DEBIAN/control
+@sed -i 's/^StartupWMClass=.*/StartupWMClass=com.buscalogo.agent.ui/' \
+	$(DEB_DIR)/usr/share/applications/buscalogo-agent.desktop $(DEB_DIR)/etc/xdg/autostart/buscalogo-agent.desktop
+endef
+else ifeq ($(UI),neutralino)
+UI_DEPS := desktop-neutralino
+UI_WIN_DEPS := desktop-neutralino
+UI_SUFFIX :=
+UI_NAME := Neutralino
+
+define copia-janela-windows
+@cd $(DESKTOP_DIR) && neu build --release
+@mkdir -p $(WIN_DIR)
+@cp -f $(DESKTOP_DIR)/dist/buscalogo-agent/buscalogo-agent-win_x64.exe $(WIN_DIR)/buscalogo-agent.exe
+@cp -f $(DESKTOP_DIR)/dist/buscalogo-agent/resources.neu $(WIN_DIR)/
+endef
+
+define copia-recursos-msi
+@cp -f $(WIN_DIR)/resources.neu $(MSI_DIR)/
+endef
+
+define prepara-janela
+@cp -f $(DESKTOP_DIR)/neutralino.config.json /tmp/buscalogo-neutralino.config.bak
+@sed 's/"version": "[^"]*"/"version": "$(VERSION)"/' $(DESKTOP_DIR)/neutralino.config.json > /tmp/buscalogo-neutralino.config.json
+@mv /tmp/buscalogo-neutralino.config.json $(DESKTOP_DIR)/neutralino.config.json
+@cp -f $(APP) $(DESKTOP_DIR)/$(DAEMON_BIN)
+@cd $(DESKTOP_DIR) && neu build --release
+@mv -f /tmp/buscalogo-neutralino.config.bak $(DESKTOP_DIR)/neutralino.config.json
+endef
+
+define copia-janela
+@cp $(DESKTOP_DIR)/dist/buscalogo-agent/buscalogo-agent-linux_x64 $(DEB_DIR)/opt/buscalogo/buscalogo-agent
+@cp $(DESKTOP_DIR)/dist/buscalogo-agent/resources.neu $(DEB_DIR)/opt/buscalogo/
+endef
+
+define ajusta-pacote
+endef
+else
+$(error UI=$(UI) não existe: use UI=neutralino ou UI=rust)
+endif
+
+DEB_DIR := dist/deb$(UI_SUFFIX)
+WIN_DIR := dist/buscalogo-agent-win$(UI_SUFFIX)
+MSI_DIR := dist/msi-stage$(UI_SUFFIX)
+DEB_FILE = $(APP)_$(VERSION)_amd64$(UI_SUFFIX).deb
+
+desktop-rust:
+	cd $(RUST_DIR) && $(CARGO) build --release --locked
+
+desktop-rust-windows:
+	cd $(RUST_DIR) && $(CARGO) build --release --locked --target $(RUST_WIN)
+
+deb: build desktop-icons $(UI_DEPS)
 	$(require-extensions)
-	@cp -f $(DESKTOP_DIR)/neutralino.config.json /tmp/buscalogo-neutralino.config.bak
-	@sed 's/"version": "[^"]*"/"version": "$(VERSION)"/' $(DESKTOP_DIR)/neutralino.config.json > /tmp/buscalogo-neutralino.config.json
-	@mv /tmp/buscalogo-neutralino.config.json $(DESKTOP_DIR)/neutralino.config.json
-	@cp -f $(APP) $(DESKTOP_DIR)/$(DAEMON_BIN)
-	@cd $(DESKTOP_DIR) && neu build --release
-	@mv -f /tmp/buscalogo-neutralino.config.bak $(DESKTOP_DIR)/neutralino.config.json
-	@rm -rf dist/deb
-	@mkdir -p dist/deb/DEBIAN dist/deb/opt/buscalogo/data/bin dist/deb/usr/local/bin dist/deb/usr/share/applications dist/deb/etc/xdg/autostart
-	@cp $(DESKTOP_DIR)/dist/buscalogo-agent/buscalogo-agent-linux_x64 dist/deb/opt/buscalogo/buscalogo-agent
-	@cp $(APP) dist/deb/opt/buscalogo/$(DAEMON_BIN)
-	@cp $(DESKTOP_DIR)/dist/buscalogo-agent/resources.neu dist/deb/opt/buscalogo/
-	@cp $(DESKTOP_DIR)/resources/icons/systrayIcon.png dist/deb/opt/buscalogo/trayIcon.png
-	@cp dist/buscalogo-agent-launch.sh dist/deb/opt/buscalogo/launch.sh
-	@cp dist/update-install.sh dist/deb/opt/buscalogo/update-install.sh
-	@chmod 755 dist/deb/opt/buscalogo/update-install.sh
-	@cp -R www dist/deb/opt/buscalogo/
-	@cp -R sites dist/deb/opt/buscalogo/
-	@mkdir -p dist/deb/opt/buscalogo/extension
-	@cp -a "$(EXTEN_DIR)/chrome" dist/deb/opt/buscalogo/extension/chrome
-	@cp -a "$(EXTEN_DIR)/firefox" dist/deb/opt/buscalogo/extension/firefox
-	@command -v zip >/dev/null && (cd dist/deb/opt/buscalogo/extension && zip -qr chrome.zip chrome && zip -qr firefox.zip firefox) || true
-	@test -f dist/deb/opt/buscalogo/extension/chrome/manifest.json
-	@test -f dist/deb/opt/buscalogo/extension/firefox/manifest.json
-	@cp assets/icons/logo.png dist/deb/opt/buscalogo/buscalogo-agent.png
-	@mkdir -p dist/deb/opt/buscalogo/certs
-	@./scripts/copia-raizes.sh internal/ca/certs dist/deb/opt/buscalogo/certs
-	@cp assets/linux/coredns dist/deb/opt/buscalogo/data/bin/coredns
-	@cp assets/linux/yggdrasil dist/deb/opt/buscalogo/data/bin/yggdrasil
+	$(prepara-janela)
+	@rm -rf $(DEB_DIR)
+	@mkdir -p $(DEB_DIR)/DEBIAN $(DEB_DIR)/opt/buscalogo/data/bin $(DEB_DIR)/usr/local/bin $(DEB_DIR)/usr/share/applications $(DEB_DIR)/etc/xdg/autostart
+	$(copia-janela)
+	@cp $(APP) $(DEB_DIR)/opt/buscalogo/$(DAEMON_BIN)
+	@cp $(DESKTOP_DIR)/resources/icons/systrayIcon.png $(DEB_DIR)/opt/buscalogo/trayIcon.png
+	@cp dist/buscalogo-agent-launch.sh $(DEB_DIR)/opt/buscalogo/launch.sh
+	@cp dist/update-install.sh $(DEB_DIR)/opt/buscalogo/update-install.sh
+	@chmod 755 $(DEB_DIR)/opt/buscalogo/update-install.sh
+	@cp -R www $(DEB_DIR)/opt/buscalogo/
+	@cp -R sites $(DEB_DIR)/opt/buscalogo/
+	@mkdir -p $(DEB_DIR)/opt/buscalogo/extension
+	@cp -a "$(EXTEN_DIR)/chrome" $(DEB_DIR)/opt/buscalogo/extension/chrome
+	@cp -a "$(EXTEN_DIR)/firefox" $(DEB_DIR)/opt/buscalogo/extension/firefox
+	@command -v zip >/dev/null && (cd $(DEB_DIR)/opt/buscalogo/extension && zip -qr chrome.zip chrome && zip -qr firefox.zip firefox) || true
+	@test -f $(DEB_DIR)/opt/buscalogo/extension/chrome/manifest.json
+	@test -f $(DEB_DIR)/opt/buscalogo/extension/firefox/manifest.json
+	@cp assets/icons/logo.png $(DEB_DIR)/opt/buscalogo/buscalogo-agent.png
+	@mkdir -p $(DEB_DIR)/opt/buscalogo/certs
+	@./scripts/copia-raizes.sh internal/ca/certs $(DEB_DIR)/opt/buscalogo/certs
+	@cp assets/linux/coredns $(DEB_DIR)/opt/buscalogo/data/bin/coredns
+	@cp assets/linux/yggdrasil $(DEB_DIR)/opt/buscalogo/data/bin/yggdrasil
 	@if [ -d assets/linux/couchdb/bin ]; then \
-		rm -rf dist/deb/opt/buscalogo/data/bin/couchdb; \
-		cp -a assets/linux/couchdb dist/deb/opt/buscalogo/data/bin/couchdb; \
+		rm -rf $(DEB_DIR)/opt/buscalogo/data/bin/couchdb; \
+		cp -a assets/linux/couchdb $(DEB_DIR)/opt/buscalogo/data/bin/couchdb; \
 	fi
-	@chmod 755 dist/deb/opt/buscalogo/buscalogo-agent dist/deb/opt/buscalogo/$(DAEMON_BIN) dist/deb/opt/buscalogo/launch.sh
-	@ln -sf /opt/buscalogo/launch.sh dist/deb/usr/local/bin/buscalogo-agent
-	@cp dist/buscalogo-agent.desktop dist/deb/usr/share/applications/buscalogo-agent.desktop
-	@cp dist/buscalogo-agent.desktop dist/deb/etc/xdg/autostart/buscalogo-agent.desktop
-	@sed 's/^Version: .*/Version: $(VERSION)/' dist/control > dist/deb/DEBIAN/control
-	@cp dist/postinst dist/deb/DEBIAN/postinst
-	@cp dist/postrm dist/deb/DEBIAN/postrm
-	@chmod +x dist/deb/DEBIAN/postinst dist/deb/DEBIAN/postrm
-	@cd dist && fakeroot dpkg-deb -Zgzip --build deb $(APP)_$(VERSION)_amd64.deb
-	@echo ">> Pacote .deb: dist/$(APP)_$(VERSION)_amd64.deb"
+	@chmod 755 $(DEB_DIR)/opt/buscalogo/buscalogo-agent $(DEB_DIR)/opt/buscalogo/$(DAEMON_BIN) $(DEB_DIR)/opt/buscalogo/launch.sh
+	@ln -sf /opt/buscalogo/launch.sh $(DEB_DIR)/usr/local/bin/buscalogo-agent
+	@cp dist/buscalogo-agent.desktop $(DEB_DIR)/usr/share/applications/buscalogo-agent.desktop
+	@cp dist/buscalogo-agent.desktop $(DEB_DIR)/etc/xdg/autostart/buscalogo-agent.desktop
+	@sed 's/^Version: .*/Version: $(VERSION)/' dist/control > $(DEB_DIR)/DEBIAN/control
+	$(ajusta-pacote)
+	@cp dist/postinst $(DEB_DIR)/DEBIAN/postinst
+	@cp dist/postrm $(DEB_DIR)/DEBIAN/postrm
+	@chmod +x $(DEB_DIR)/DEBIAN/postinst $(DEB_DIR)/DEBIAN/postrm
+	@cd dist && fakeroot dpkg-deb -Zgzip --build $(notdir $(DEB_DIR)) $(DEB_FILE)
+	@echo ">> Pacote .deb: dist/$(DEB_FILE)"
 	@echo ">> Extensões no pacote:"
-	@dpkg-deb -c dist/$(APP)_$(VERSION)_amd64.deb | grep -E 'extension/.*/manifest.json' || (echo ">> ERRO: manifests ausentes no .deb"; exit 1)
+	@dpkg-deb -c dist/$(DEB_FILE) | grep -E 'extension/.*/manifest.json' || (echo ">> ERRO: manifests ausentes no .deb"; exit 1)
 
 # .deb do registry (systemd). ARCH=amd64|arm64
 deb-registry:
@@ -260,30 +341,27 @@ desktop-build: build desktop-icons desktop-neutralino
 
 # Pacote Neutralino + Agent Windows (cross-compile Linux → win_x64).
 # Requer neu (npm i -g @neutralinojs/neu) e assets/windows (make build-windows).
-desktop-build-windows: build-windows desktop-icons desktop-neutralino
+desktop-build-windows: build-windows desktop-icons $(UI_WIN_DEPS)
 	@cp -f dist/$(APP).exe $(DESKTOP_DIR)/$(DAEMON_BIN).exe
-	@cd $(DESKTOP_DIR) && neu build --release
-	@mkdir -p dist/buscalogo-agent-win
-	@cp -f $(DESKTOP_DIR)/dist/buscalogo-agent/buscalogo-agent-win_x64.exe dist/buscalogo-agent-win/buscalogo-agent.exe
-	@cp -f $(DESKTOP_DIR)/dist/buscalogo-agent/resources.neu dist/buscalogo-agent-win/
-	@cp -f dist/$(APP).exe dist/buscalogo-agent-win/$(DAEMON_BIN).exe
-	@cp -f $(DESKTOP_DIR)/resources/icons/systrayIcon.png dist/buscalogo-agent-win/trayIcon.png
-	@cp -f assets/windows/wintun.dll dist/buscalogo-agent-win/wintun.dll 2>/dev/null || true
-	@cd dist && zip -qr buscalogo-agent-win-amd64.zip buscalogo-agent-win
-	@echo ">> Desktop Windows: dist/buscalogo-agent-win/ e dist/buscalogo-agent-win-amd64.zip"
-	@echo ">> No PC: rode buscalogo-agent.exe (Neutralino) como Admin na 1ª vez"
+	$(copia-janela-windows)
+	@cp -f dist/$(APP).exe $(WIN_DIR)/$(DAEMON_BIN).exe
+	@cp -f $(DESKTOP_DIR)/resources/icons/systrayIcon.png $(WIN_DIR)/trayIcon.png
+	@cp -f assets/windows/wintun.dll $(WIN_DIR)/wintun.dll 2>/dev/null || true
+	@cd dist && zip -qr buscalogo-agent-win-amd64$(UI_SUFFIX).zip $(notdir $(WIN_DIR))
+	@echo ">> Desktop Windows: $(WIN_DIR)/ e dist/buscalogo-agent-win-amd64$(UI_SUFFIX).zip"
+	@echo ">> No PC: rode buscalogo-agent.exe ($(UI_NAME)) como Admin na 1ª vez"
 
 # Staging para MSI (WiX). O .msi em si só é gerado no Windows: packaging/windows/build.ps1
 msi-stage: desktop-build-windows
-	@rm -rf dist/msi-stage
-	@mkdir -p dist/msi-stage
-	@cp -f dist/buscalogo-agent-win/buscalogo-agentd.exe dist/msi-stage/
-	@cp -f dist/buscalogo-agent-win/buscalogo-agent.exe dist/msi-stage/
-	@cp -f dist/buscalogo-agent-win/resources.neu dist/msi-stage/
-	@cp -f dist/buscalogo-agent-win/trayIcon.png dist/msi-stage/
-	@cp -f dist/buscalogo-agent-win/wintun.dll dist/msi-stage/
-	@echo ">> MSI stage: dist/msi-stage/"
-	@echo ">> No Windows: .\\packaging\\windows\\build.ps1"
+	@rm -rf $(MSI_DIR)
+	@mkdir -p $(MSI_DIR)
+	@cp -f $(WIN_DIR)/buscalogo-agentd.exe $(MSI_DIR)/
+	@cp -f $(WIN_DIR)/buscalogo-agent.exe $(MSI_DIR)/
+	$(copia-recursos-msi)
+	@cp -f $(WIN_DIR)/trayIcon.png $(MSI_DIR)/
+	@cp -f $(WIN_DIR)/wintun.dll $(MSI_DIR)/
+	@echo ">> MSI stage: $(MSI_DIR)/"
+	@echo ">> No Windows: .\\packaging\\windows\\build.ps1$(if $(UI_SUFFIX), -Ui $(UI))"
 
 msi:
 	@echo "O MSI é gerado no Windows com WiX Toolset v4/v5."

@@ -4,6 +4,9 @@
   Build (Windows): packaging/windows/build.ps1
   Staging: make msi-stage
 -->
+<?ifndef Ui ?>
+<?define Ui = "neutralino" ?>
+<?endif?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package
       Name="BuscaLogo Agent"
@@ -76,9 +79,12 @@
         <File Id="NeutralinoFile" Source="msi-stage\buscalogo-agent.exe" KeyPath="yes" />
       </Component>
 
+      <!-- A janela em Rust é um arquivo só. -->
+      <?if $(var.Ui) != "rust" ?>
       <Component Id="ResourcesNeu" Guid="B1C2D3E4-F5A6-7890-ABCD-333333333333">
         <File Id="ResourcesFile" Source="msi-stage\resources.neu" KeyPath="yes" />
       </Component>
+      <?endif?>
 
       <Component Id="TrayPng" Guid="B1C2D3E4-F5A6-7890-ABCD-444444444444">
         <File Id="TrayFile" Source="msi-stage\trayIcon.png" KeyPath="yes" />

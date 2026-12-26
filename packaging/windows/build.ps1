@@ -8,11 +8,14 @@
 # Usage (from repo root on Windows PowerShell):
 #   .\packaging\windows\build.ps1
 #   .\packaging\windows\build.ps1 -Version 0.1.14
+#   .\packaging\windows\build.ps1 -Ui rust      (depois de `make msi-stage UI=rust`)
 
 param(
     [string]$Version = "",
     [string]$StageDir = "",
-    [string]$OutDir = ""
+    [string]$OutDir = "",
+    [ValidateSet("neutralino", "rust")]
+    [string]$Ui = "neutralino"
 )
 
 $ErrorActionPreference = "Stop"
@@ -30,7 +33,9 @@ if ($Version -notmatch '^\d+\.\d+\.\d+') {
     throw "VERSION must look like x.y.z (got '$Version')"
 }
 
-if (-not $StageDir) { $StageDir = Join-Path $Root "dist\msi-stage" }
+# A janela em Rust sai em pasta e arquivo com "-rust", sem trocar os de sempre.
+$Suffix = if ($Ui -eq "rust") { "-rust" } else { "" }
+if (-not $StageDir) { $StageDir = Join-Path $Root "dist\msi-stage$Suffix" }
 if (-not $OutDir) { $OutDir = Join-Path $Root "dist" }
 
 $Required = @(
@@ -40,6 +45,7 @@ $Required = @(
     "trayIcon.png",
     "wintun.dll"
 )
+if ($Ui -eq "rust") { $Required = $Required | Where-Object { $_ -ne "resources.neu" } }
 foreach ($f in $Required) {
     $p = Join-Path $StageDir $f
     if (-not (Test-Path $p)) {
@@ -59,7 +65,7 @@ if (-not $wix) {
     throw "WiX CLI 'wix' not found. Install WiX Toolset v4+: winget install WiXToolset.WiX"
 }
 
-$OutMsi = Join-Path $OutDir "BuscaLogoAgent-$Version-amd64.msi"
+$OutMsi = Join-Path $OutDir "BuscaLogoAgent-$Version-amd64$Suffix.msi"
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 Push-Location $PackDir
@@ -67,6 +73,7 @@ try {
     & wix build `
         .\BuscaLogo.wxs `
         -d Version=$Version `
+        -d Ui=$Ui `
         -o $OutMsi
     if ($LASTEXITCODE -ne 0) { throw "wix build failed ($LASTEXITCODE)" }
 } finally {
