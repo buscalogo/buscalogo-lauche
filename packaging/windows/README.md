@@ -28,6 +28,15 @@ No push de tag `v*` (ex.: `git tag v0.1.14 && git push origin v0.1.14`), o workf
 
 Teste manual sem tag: Actions → **Release** → **Run workflow** (só sobe artifacts; release só em tags).
 
+## Montar em um Windows da rede, sem o GitHub
+
+`scripts/monta-msi-na-vm.sh usuario@windows [rust|neutralino]` prepara os arquivos no Linux,
+monta por ssh com o mesmo `build.ps1` e traz o `.msi` para `dist/`. O começo do script diz o
+que instalar no Windows, uma vez só.
+
+Cada MSI publicado precisa de um número de versão novo. Com o mesmo número, o Windows não
+trata como atualização: ficam dois "BuscaLogo Agent" instalados, com os atalhos dos dois.
+
 ## O que o MSI faz
 
 | Item | Valor |
