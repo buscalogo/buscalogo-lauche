@@ -30,6 +30,22 @@
 
     <MediaTemplate EmbedCab="yes" />
 
+    <!-- Na troca da Neutralino pela janela em Rust: a antiga fecha a janela mas não encerra, e o
+         instalador esperaria um minuto por ela. Ela também não volta sozinha, como a nova volta.
+         O resources.neu instalado diz que a janela de agora é a antiga. -->
+    <?if $(var.Ui) = "rust" ?>
+    <Property Id="JANELAANTIGA" Secure="yes">
+      <ComponentSearch Id="ProcuraJanelaAntiga" Guid="B1C2D3E4-F5A6-7890-ABCD-333333333333" Type="file" />
+    </Property>
+    <CustomAction Id="EncerraJanelaAntiga" Directory="System64Folder" Execute="immediate" Return="ignore"
+        ExeCommand="&quot;[System64Folder]taskkill.exe&quot; /F /IM buscalogo-agent.exe" />
+    <CustomAction Id="AbreJanelaNova" FileRef="NeutralinoFile" ExeCommand="" Execute="immediate" Return="asyncNoWait" />
+    <InstallExecuteSequence>
+      <Custom Action="EncerraJanelaAntiga" Before="InstallValidate" Condition="JANELAANTIGA AND NOT REMOVE" />
+      <Custom Action="AbreJanelaNova" After="InstallFinalize" Condition="JANELAANTIGA AND NOT REMOVE AND UILevel &gt; 2" />
+    </InstallExecuteSequence>
+    <?endif?>
+
     <Property Id="ARPHELPLINK" Value="http://127.0.0.1:9970" />
     <Property Id="ARPURLINFOABOUT" Value="https://buscalogo.com" />
 
