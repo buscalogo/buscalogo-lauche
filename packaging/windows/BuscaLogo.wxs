@@ -32,7 +32,10 @@
 
     <!-- Na troca da Neutralino pela janela em Rust: a antiga fecha a janela mas não encerra, e o
          instalador esperaria um minuto por ela. Ela também não volta sozinha, como a nova volta.
-         O resources.neu instalado diz que a janela de agora é a antiga. -->
+         O resources.neu instalado diz que a janela de agora é a antiga.
+         Tem de ser antes do InstallValidate: a espera acontece dentro dele, que procura os arquivos
+         em uso. O que pode recusar a instalação (versão, condições, cancelar nas telas) já passou; se
+         ela parar daí em diante, só a janela fica fechada, e o serviço continua. -->
     <?if $(var.Ui) = "rust" ?>
     <Property Id="JANELAANTIGA" Secure="yes">
       <ComponentSearch Id="ProcuraJanelaAntiga" Guid="B1C2D3E4-F5A6-7890-ABCD-333333333333" Type="file" />
