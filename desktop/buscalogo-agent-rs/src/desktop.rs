@@ -53,7 +53,8 @@ impl Desktop {
 
     /// Diz o que "Sair" faz com o Agent.
     pub fn set_stops_agent(&mut self, stops: bool) {
-        let label = if stops { "Sair e parar o Agent" } else { "Sair (o Agent continua ativo)" };
+        let label =
+            if stops { "Sair e parar o Agent" } else { "Sair só da janela (o Agent continua funcionando)" };
         if let Some(tray) = &mut self.tray
             && self.quit_label != label
         {

@@ -10,7 +10,12 @@ Se ninguém atende na API, a janela abre o Agent, como a Neutralino faz:
 - No Windows instalado, oferece iniciar o serviço `BuscaLogoAgent`, que pede a
   permissão de administrador.
 - Fechar a janela deixa o Agent ativo. "Sair", no ícone perto do relógio, encerra
-  só o Agent que esta janela abriu.
+  só o Agent que esta janela abriu; o menu diz qual é o caso. Para parar um Agent
+  que já estava aberto, há "Parar o Agent" em Ajustes, com confirmação.
+- No Linux, depois de uma atualização, a janela vira o programa novo: o Agent voltou
+  em outra versão e o arquivo dela no disco é mais novo. O processo é o mesmo
+  (`exec`), com `--retomar janela|icone[-e-agent]`, que diz se ela estava só no ícone
+  e se "Sair" ainda para o Agent. Toda versão futura tem de aceitar esse argumento.
 
 ```sh
 cargo run --release                                  # usa http://127.0.0.1:9970
@@ -31,11 +36,20 @@ Os cenários estão no começo de `examples/servidor_simulado.rs`.
 - `src/domains.rs`: regras dos domínios (o que abre, situação, o que salvar).
 - `src/daemon.rs`: abrir e encerrar o Agent.
 - `src/service.rs`: threads que fazem as consultas, fora da interface.
+- `src/relaunch.rs`: a troca pela versão nova. `src/autostart.rs`: se o Agent abre
+  sozinho de fato, pelos arquivos que o ambiente gráfico lê.
 - `src/secret.rs`: senhas e cópia de segurança, apagadas da memória depois do uso.
 - `src/render.rs`: OpenGL no Linux, DirectX 12 no Windows (que o executa mesmo sem
   placa de vídeo, ao contrário do OpenGL).
 - `src/ui/`: telas. `src/desktop.rs`: ícone perto do relógio.
 - `tests/`: cliente e interface contra o Agent simulado de `tests/apoio/`.
+
+## Cópia de segurança
+
+Contém a chave da conta. "Salvar como" usa o portal do ambiente gráfico
+(`xdg-desktop-portal`) ou, sem ele, o programa `zenity`; não há ligação com GTK. O
+arquivo é gravado com permissão 0600, também enquanto é provisório, e nunca em
+pasta temporária.
 
 ## Conexões que saem desta janela
 

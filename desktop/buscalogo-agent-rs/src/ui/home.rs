@@ -232,9 +232,14 @@ pub fn show(
             ui,
             match (tray, ours) {
                 (true, true) => {
-                    "O Agent continua funcionando com a janela fechada. Para pará-lo, use “Sair” no ícone perto do relógio."
+                    "O Agent continua funcionando com a janela fechada. “Sair”, no ícone perto do relógio, fecha a janela e para o Agent."
                 }
-                _ => "O Agent continua funcionando mesmo com esta janela fechada.",
+                (true, false) => {
+                    "O Agent já estava aberto antes desta janela: “Sair”, no ícone perto do relógio, fecha só a janela. Para pará-lo, use Ajustes."
+                }
+                (false, _) => {
+                    "O Agent continua funcionando mesmo com esta janela fechada. Para pará-lo, use Ajustes."
+                }
             },
         );
         ui.add_space(6.0);

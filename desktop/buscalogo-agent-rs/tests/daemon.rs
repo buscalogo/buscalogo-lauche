@@ -15,6 +15,7 @@ use buscalogo_agent_ui::api::{ApiError, Client};
 use buscalogo_agent_ui::config::{Config, Store};
 use buscalogo_agent_ui::daemon::{Daemon, Kind, Started};
 use buscalogo_agent_ui::desktop::Desktop;
+use buscalogo_agent_ui::relaunch::{Relaunch, Resume};
 use buscalogo_agent_ui::service::Service;
 use buscalogo_agent_ui::ui::{App, Parts, setup};
 use egui_kittest::Harness;
@@ -151,6 +152,19 @@ fn depois_de_atualizar_o_sucessor_continua_nosso() {
     assert_eq!(s.mudancas()[0].caminho, "/api/shutdown");
 }
 
+#[test]
+fn para_a_pedido_quem_quer_que_o_tenha_aberto() {
+    let f = Falso::novo("para", None);
+    let (d, c) = (f.daemon(), Client::new(f.url()));
+    d.start(&c).unwrap();
+    assert_eq!(d.halt(&c), Ok(true));
+    assert_eq!(f.le("encerrou"), "fim\n");
+    let s = Servidor::em(&format!("127.0.0.1:{}", f.porta));
+    assert_eq!(d.start(&c), Ok(Started::Attached));
+    assert_eq!(d.halt(&c), Ok(true));
+    assert_eq!(s.mudancas()[0].caminho, "/api/shutdown");
+}
+
 fn espera(pronto: impl Fn() -> bool) {
     let inicio = Instant::now();
     while !pronto() {
@@ -159,7 +173,49 @@ fn espera(pronto: impl Fn() -> bool) {
     }
 }
 
+#[test]
+fn a_janela_nova_herda_o_agent_e_so_troca_por_um_arquivo_mais_novo() {
+    let f = Falso::novo("troca", None);
+    let s = Servidor::em(&format!("127.0.0.1:{}", f.porta));
+    let arquivo = f.pasta.join("janela");
+    std::fs::write(&arquivo, "").unwrap();
+    let troca = Arc::new(Relaunch::of(&arquivo).unwrap());
+    let mut t = com_troca(&f.url(), f.daemon(), Some(troca.clone()));
+    t.state_mut().resume(Resume { hidden: false, ours: true });
+    aparece(&mut t, "Pronto. O BuscaLogo Agent foi atualizado para a versão 0.1.30.");
+    let passa = |t: &mut Harness<'static, App>| {
+        for _ in 0..80 {
+            std::thread::sleep(Duration::from_millis(10));
+            t.step();
+        }
+    };
+    // Outra versão, mas a janela no disco é a mesma.
+    s.estado().versao = "0.1.31";
+    passa(&mut t);
+    assert_eq!(troca.take(), None);
+    // Ninguém perde o que está escrevendo.
+    t.get_by_label("Meus domínios").click();
+    aparece(&mut t, "Você ainda não tem domínios");
+    t.get_by_role(egui::accesskit::Role::TextInput).focus();
+    t.step();
+    t.get_by_role(egui::accesskit::Role::TextInput).type_text("loja");
+    t.step();
+    let depois = std::time::SystemTime::now() + Duration::from_secs(5);
+    std::fs::File::options().write(true).open(&arquivo).unwrap().set_modified(depois).unwrap();
+    passa(&mut t);
+    assert_eq!(troca.take(), None);
+    t.get_by_label("Situação").click();
+    passa(&mut t);
+    t.state_mut().shutdown();
+    assert_eq!(troca.take(), Some(Resume { hidden: false, ours: true }));
+    assert!(s.mudancas().is_empty(), "o Agent continua");
+}
+
 fn tela(url: &str, daemon: Daemon) -> Harness<'static, App> {
+    com_troca(url, daemon, None)
+}
+
+fn com_troca(url: &str, daemon: Daemon, relaunch: Option<Arc<Relaunch>>) -> Harness<'static, App> {
     let (tx, events) = channel();
     let mut service = Service::new(Client::new(url.to_owned()), tx, || {});
     service.daemon = Arc::new(daemon);
@@ -169,6 +225,7 @@ fn tela(url: &str, daemon: Daemon) -> Harness<'static, App> {
         service,
         events,
         desktop: Desktop::default(),
+        relaunch,
     };
     let mut pronto = false;
     let desenha = move |ui: &mut egui::Ui, app: &mut App| {

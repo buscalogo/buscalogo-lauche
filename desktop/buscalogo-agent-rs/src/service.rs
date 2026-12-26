@@ -5,14 +5,16 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use crate::api::models::{Account, Availability, Certificate, KeyState, Mesh, Status, Update};
 use crate::api::{ApiError, Client};
+use crate::autostart::Folders;
 use crate::daemon::{Daemon, Started};
 use crate::domains::{Portfolio, Sources, Step, answers};
-use crate::secret::{Backup, Password};
+use crate::secret::{Backup, Password, Saved};
 
 /// Quanto esperar um programa responder.
 const PROBE: Duration = Duration::from_secs(4);
@@ -64,6 +66,8 @@ pub enum Event {
     },
     /// O arquivo escolhido, já conferido; `None` se a pessoa desistiu.
     BackupChosen(Option<Result<Backup, &'static str>>),
+    /// Onde a cópia de segurança foi salva; `None` se a pessoa desistiu.
+    BackupSaved(Option<Result<Saved, String>>),
     /// Fim de uma mudança; o texto já está pronto para a tela.
     Saved(Result<String, String>),
     /// Quais destinos responderam.
@@ -81,6 +85,8 @@ pub enum Setting {
     Trust,
     /// Iniciar o Agent com o computador.
     Autostart(bool),
+    /// Parar o Agent, seja quem for que o abriu.
+    Stop,
 }
 
 /// O Agent aceitou o ajuste.
@@ -111,6 +117,8 @@ pub enum AccountChange {
     Restored,
 }
 
+pub type ChoosePlace = Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct Service {
     client: Arc<Client>,
@@ -119,6 +127,12 @@ pub struct Service {
     /// Quanto esperar o Agent voltar depois de uma atualização.
     pub patience: Duration,
     pub daemon: Arc<Daemon>,
+    /// De onde saber se o Agent abre sozinho. `None`: vale o que ele diz.
+    pub autostart: Option<Folders>,
+    /// Pergunta onde salvar um arquivo com este nome.
+    pub choose_place: ChoosePlace,
+    /// Pedidos em andamento.
+    running: Arc<AtomicUsize>,
 }
 
 impl Service {
@@ -130,6 +144,9 @@ impl Service {
             wake: Arc::new(wake),
             patience: PATIENCE,
             daemon: Arc::default(),
+            autostart: None,
+            choose_place: Arc::new(choose_place),
+            running: Arc::default(),
         }
     }
 
@@ -139,19 +156,35 @@ impl Service {
     }
 
     fn background(&self, name: &str, work: impl FnOnce(&Client) -> Event + Send + 'static) {
-        let Self { client, tx, wake, .. } = self.clone();
+        let Self { client, tx, wake, running, .. } = self.clone();
+        running.fetch_add(1, Ordering::Relaxed);
+        let done = running.clone();
         let run = move || {
             let _ = tx.send(work(&client));
+            done.fetch_sub(1, Ordering::Relaxed);
             wake();
         };
         // Só falha sem memória ou no limite de threads do sistema.
         if let Err(e) = std::thread::Builder::new().name(name.into()).spawn(run) {
+            running.fetch_sub(1, Ordering::Relaxed);
             eprintln!("não foi possível criar a thread {name}: {e}");
         }
     }
 
+    /// Nenhum pedido em andamento?
+    pub fn idle(&self) -> bool {
+        self.running.load(Ordering::Relaxed) == 0
+    }
+
     pub fn overview(&self) {
-        self.background("inicio", |c| Event::Overview(overview(c).map(Box::new)));
+        let folders = self.autostart.clone();
+        self.background("inicio", move |c| {
+            let mut result = overview(c);
+            if let (Ok(o), Some(folders)) = (&mut result, folders) {
+                o.status.autostart = folders.on();
+            }
+            Event::Overview(result.map(Box::new))
+        });
     }
 
     pub fn portfolio(&self) {
@@ -174,6 +207,7 @@ impl Service {
     }
 
     pub fn set(&self, setting: Setting) {
+        let (folders, daemon) = (self.autostart.clone(), self.daemon.clone());
         self.background("ajuste", move |c| {
             let outcome = |done| if done { Outcome::Done } else { Outcome::Partial };
             let result = match setting {
@@ -183,7 +217,10 @@ impl Service {
                     (true, false) => Outcome::SystemOnly,
                     _ => Outcome::Partial,
                 }),
-                Setting::Autostart(on) => c.set_autostart(on).map(outcome),
+                Setting::Autostart(on) => {
+                    c.set_autostart(on).map(|said| outcome(folders.map_or(said, |f| f.on() == on)))
+                }
+                Setting::Stop => daemon.halt(c).map(outcome),
             };
             Event::Set { setting, result }
         });
@@ -258,6 +295,24 @@ impl Service {
         });
     }
 
+    /// Pergunta onde salvar e grava ali a cópia de segurança. A chave só é
+    /// pedida ao Agent depois da escolha.
+    pub fn save_backup(&self, username: &str) {
+        let (choose, username) = (self.choose_place.clone(), username.to_owned());
+        self.background("copia", move |c| {
+            let safe = |ch: char| ch.is_ascii_alphanumeric() || "-_.".contains(ch);
+            let name: String = username.chars().filter(|ch| safe(*ch)).collect();
+            let place = choose(&format!("buscalogo-backup-{name}.json"));
+            Event::BackupSaved(place.map(|path| {
+                let backup = c.export_backup().map_err(|e| e.to_string())?;
+                if backup.username() != username {
+                    return Err("A conta mudou enquanto você escolhia o lugar. Nada foi salvo.".into());
+                }
+                backup.save(&path).map_err(str::to_owned)
+            }))
+        });
+    }
+
     pub fn read_backup(&self, path: PathBuf) {
         self.background("arquivo", move |_| Event::BackupChosen(Some(Backup::read(&path))));
     }
@@ -286,6 +341,15 @@ impl Service {
             Event::Scanned(found.map(|(p, _)| *p).collect())
         });
     }
+}
+
+fn choose_place(name: &str) -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_directory(std::env::home_dir().unwrap_or_default())
+        .set_file_name(name)
+        .set_title("Salvar a cópia de segurança")
+        .add_filter("Cópia de segurança", &["json"])
+        .save_file()
 }
 
 fn overview(c: &Client) -> Result<Overview, ApiError> {

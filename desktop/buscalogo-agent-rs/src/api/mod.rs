@@ -462,6 +462,24 @@ impl Client {
         self.post_secret("/api/account/import", &body)
     }
 
+    /// A cópia de segurança da conta aberta, com a chave.
+    pub fn export_backup(&self) -> Result<Backup> {
+        let mut request = self.agent.get(format!("{}/api/account/export", self.base));
+        if let Some(Session(token)) = self.identity()?.session {
+            request = request.header("Cookie", format!("{SESSION_COOKIE}={token}"));
+        }
+        let mut response = request.config().timeout_global(Some(SLOW)).build().call()?;
+        if !response.status().is_success() {
+            return Self::read::<Value>(response).and(Err(ApiError::Unexpected));
+        }
+        let body = Zeroizing::new(response.body_mut().with_config().limit(MAX_BODY).read_to_vec()?);
+        Backup::parse(body).map_err(|_| {
+            ApiError::Refused(
+                "O Agent não entregou uma cópia completa. Nada foi salvo; tente de novo.".into(),
+            )
+        })
+    }
+
     // ------------------------------------------------------------ mudanças
 
     fn signer(&self) -> Result<(Account, Session)> {

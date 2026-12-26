@@ -347,6 +347,23 @@ fn responder(e: &mut Estado, p: &Pedido) -> (u16, Value) {
             (200, json!({ "ok": true, "account_disabled": true, "has_account": false, "logged_in": false }))
         }
         ("GET", "/api/account/me") => (200, conta(e)),
+        // Com a API aberta para a rede, só com a sessão.
+        ("GET", "/api/account/export") if !assinado => erro(401, "faça login para exportar"),
+        ("GET", "/api/account/export") => {
+            let nome = e.cadastro.as_ref().map(|c| c.0.as_str()).unwrap_or_default();
+            let (semente, publica) = ("ab".repeat(32), "cd".repeat(32));
+            (
+                200,
+                json!({
+                    "exportVersion": "2.0", "privateKey": format!("{semente}{publica}"),
+                    "user": { "id": "7", "username": nome, "publicKey": publica },
+                }),
+            )
+        }
+        ("POST", "/api/shutdown") => {
+            e.fora_ate = Some(Instant::now() + Duration::from_secs(3600));
+            (200, json!({ "ok": true }))
+        }
         ("GET", "/api/couchdb/info") => {
             let bancos = if e.banco { json!(["buscalogo_main"]) } else { Value::Null };
             (200, json!({ "ok": true, "info": { "reachable": e.banco, "databases": bancos } }))

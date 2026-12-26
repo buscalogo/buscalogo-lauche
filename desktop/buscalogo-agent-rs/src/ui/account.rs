@@ -6,11 +6,11 @@ use egui::Ui;
 use egui::text_edit::TextEditState;
 use fastframe_ui::{Alert, Button, GroupBox, Input, Label, TextRole, Toggle};
 
-use super::widgets::{Tone, hint, muted, open, page, state};
+use super::widgets::{Tone, hint, muted, page, state};
 use crate::api::ApiError;
 use crate::api::models::{Account, KeyState};
 use crate::config::Config;
-use crate::secret::{Backup, PASSWORD_MAX, Password};
+use crate::secret::{Backup, PASSWORD_MAX, Password, Saved};
 use crate::service::{AccountChange, Service};
 
 const FIELD: f32 = 320.0;
@@ -41,8 +41,10 @@ pub struct AccountView {
     choosing: bool,
     /// Pedindo confirmação para sair.
     leaving: bool,
-    /// O navegador já foi aberto para salvar a cópia.
-    exported: bool,
+    /// Escolhendo onde salvar a cópia, ou salvando.
+    saving: bool,
+    /// Onde a cópia foi salva; `None` se a pessoa desistiu.
+    saved: Option<Option<Result<Saved, String>>>,
     busy: bool,
     error: Option<String>,
     /// Com a situação da conta que o texto supõe: aberta ou não.
@@ -59,7 +61,7 @@ impl AccountView {
     /// Esquece o que foi digitado, inclusive no histórico de "desfazer".
     pub fn forget(&mut self, ctx: Option<&egui::Context>) {
         // O pedido em andamento continua valendo.
-        *self = Self { busy: self.busy, choosing: self.choosing, ..Self::default() };
+        *self = Self { busy: self.busy, choosing: self.choosing, saving: self.saving, ..Self::default() };
         if let Some(ctx) = ctx {
             ctx.data_mut(|d| d.remove_by_type::<TextEditState>());
         }
@@ -105,6 +107,16 @@ impl AccountView {
                 self.error = Some(e.to_owned());
             }
         }
+    }
+
+    /// Há algo digitado que se perderia?
+    pub fn typing(&self) -> bool {
+        !self.username.is_empty() || !self.password.get().is_empty() || self.backup.is_some()
+    }
+
+    pub fn backup_saved(&mut self, saved: Option<Result<Saved, String>>) {
+        self.saving = false;
+        self.saved = Some(saved);
     }
 
     pub fn show(
@@ -478,27 +490,42 @@ impl AccountView {
                 state(ui, Tone::Good, "Você disse que já guardou a cópia desta conta.");
             }
             let label = if kept { "Salvar outra cópia" } else { "Salvar a cópia de segurança" };
-            let button = if kept || self.exported { Button::new(label) } else { Button::primary(label) };
-            if ui.add(button).clicked() {
-                // O navegador baixa o arquivo direto do Agent: a chave não
-                // passa por este app.
-                open(ui, format!("{}/api/account/export", service.panel_url()));
-                self.exported = true;
+            let done = matches!(self.saved, Some(Some(Ok(_))));
+            let button = if kept || done { Button::new(label) } else { Button::primary(label) };
+            if ui.add(button.loading(self.saving).disabled(self.saving)).clicked() {
+                self.saving = true;
+                self.saved = None;
+                service.save_backup(&user.username);
             }
-            if self.exported {
-                muted(
-                    ui,
-                    "O navegador salvou o arquivo, em geral na pasta Downloads. O nome começa com \
-                     buscalogo-backup. Copie-o para um pen drive ou outro lugar seguro.",
-                );
-                if !kept && ui.add(Button::primary("Já guardei o arquivo")).clicked() {
-                    config.backup_kept.clone_from(&user.public_key);
-                    out.save_config = true;
-                    self.exported = false;
-                    self.done = None;
+            match &self.saved {
+                None => {}
+                Some(None) => {
+                    muted(ui, "Nada foi salvo.");
+                    hint(ui, "Se nenhuma janela abriu para escolher a pasta, salve pelo painel completo.");
+                    out.open_panel |= ui.add(Button::new("Abrir o painel completo")).clicked();
+                }
+                Some(Some(Err(e))) => {
+                    ui.add(Alert::error(e.as_str()));
+                }
+                Some(Some(Ok(Saved { path, protected }))) => {
+                    state(ui, Tone::Good, &format!("Cópia salva em {}", path.display()));
+                    if !protected {
+                        hint(ui, "Esse disco não protege o arquivo: quem o conectar em outro computador pode ler.");
+                    }
+                    muted(ui, "Se ela ficou neste computador, copie-a também para um pen drive e guarde-o bem.");
+                    if !kept && ui.add(Button::primary("Já guardei o arquivo")).clicked() {
+                        config.backup_kept.clone_from(&user.public_key);
+                        out.save_config = true;
+                        self.saved = None;
+                        self.done = None;
+                    }
                 }
             }
-            hint(ui, "Quem tiver esse arquivo pode tomar seus domínios. Não envie a ninguém.");
+            hint(
+                ui,
+                "Quem tiver esse arquivo pode tomar seus domínios. Não envie a ninguém e não o deixe em \
+                 pastas compartilhadas, nem com a família ou o trabalho.",
+            );
         });
 
         ui.add_space(12.0);

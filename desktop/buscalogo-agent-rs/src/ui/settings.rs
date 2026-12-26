@@ -17,6 +17,7 @@ pub struct SettingsView {
     note: Option<(Setting, Tone, String)>,
     confirm_dns_off: bool,
     confirm_update: bool,
+    confirm_stop: bool,
     /// A atualização em andamento.
     updating: Option<UpdateStep>,
     update_note: Option<Result<String, String>>,
@@ -27,6 +28,7 @@ impl SettingsView {
     pub fn leave(&mut self) {
         self.confirm_dns_off = false;
         self.confirm_update = false;
+        self.confirm_stop = false;
         self.note = None;
         if self.updating.is_none() {
             self.update_note = None;
@@ -36,6 +38,11 @@ impl SettingsView {
     pub fn changed(&mut self, setting: Setting, result: Result<Outcome, ApiError>) {
         self.busy = None;
         self.confirm_dns_off = false;
+        self.confirm_stop = false;
+        if (setting, &result) == (Setting::Stop, &Ok(Outcome::Done)) {
+            // A janela já mostra que ele não está em execução.
+            return;
+        }
         let (tone, text) = match result {
             Ok(outcome) => describe(setting, outcome),
             // O pedido pode ter sido feito antes de a resposta se perder.
@@ -90,6 +97,8 @@ impl SettingsView {
                 ui.add_space(8.0);
                 section(ui, "Atualização", |ui| panel |= self.update(ui, o, service));
             }
+            ui.add_space(8.0);
+            section(ui, "Parar o Agent", |ui| self.stop(ui, o, service));
         });
         panel
     }
@@ -205,6 +214,40 @@ impl SettingsView {
         self.result(ui, |s| matches!(s, Setting::Autostart(_)));
     }
 
+    fn stop(&mut self, ui: &mut Ui, o: &Overview, service: &Service) {
+        muted(ui, "Fechar esta janela não para o Agent: ele continua funcionando sem ela.");
+        let busy = self.busy == Some(Setting::Stop);
+        if !self.confirm_stop {
+            if ui.add(Button::new("Parar o Agent").disabled(self.blocked())).clicked() {
+                self.confirm_stop = true;
+                self.note = None;
+            }
+        } else {
+            ui.add(Alert::warning(
+                "A rede e os seus sites param neste computador: ninguém consegue abri-los, e os sites .bl \
+                 e .lo deixam de abrir aqui. Nada é apagado.",
+            ));
+            let back = if o.status.on_windows() {
+                "Para ligar de novo, use “Abrir o Agent” nesta janela, com a permissão de administrador, ou reinicie o computador."
+            } else if o.status.autostart {
+                "Ele volta quando você usar “Abrir o Agent” nesta janela ou entrar de novo no computador."
+            } else {
+                "Ele volta quando você usar “Abrir o Agent” nesta janela."
+            };
+            muted(ui, back);
+            ui.horizontal(|ui| {
+                let button = Button::destructive("Parar agora").loading(busy).disabled(self.blocked());
+                if ui.add(button).clicked() {
+                    self.start(Setting::Stop, service);
+                }
+                if ui.add(Button::ghost("Cancelar").disabled(busy)).clicked() {
+                    self.confirm_stop = false;
+                }
+            });
+        }
+        self.result(ui, |s| s == Setting::Stop);
+    }
+
     fn update(&mut self, ui: &mut Ui, o: &Overview, service: &Service) -> bool {
         ui.add(Label::new(format!("BuscaLogo Agent {}", o.status.version)));
         if let Some(step) = &self.updating {
@@ -314,7 +357,15 @@ fn describe(setting: Setting, outcome: Outcome) -> (Tone, &'static str) {
         (Setting::Autostart(false), Outcome::Done) => {
             (Tone::Good, "Pronto. O Agent não abre mais sozinho; agora ele continua funcionando.")
         }
-        (Setting::Autostart(_), _) => {
+        (Setting::Autostart(false), _) => (
+            Tone::Attention,
+            "O programa instalado ainda abre sozinho: esta versão do Agent não consegue desligar isso. Uma versão \
+             nova vai corrigir.",
+        ),
+        (Setting::Stop, _) => {
+            (Tone::Attention, "O Agent continua funcionando. Tente de novo ou reinicie o computador.")
+        }
+        (Setting::Autostart(true), _) => {
             (Tone::Attention, "O Agent respondeu, mas o ajuste não mudou. Tente de novo.")
         }
     }

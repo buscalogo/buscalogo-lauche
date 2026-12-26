@@ -4,12 +4,14 @@
 //! estiver em execução, o app o abre; ao sair, encerra só o que ele abriu.
 
 pub mod api;
+pub mod autostart;
 pub mod config;
 pub mod daemon;
 pub mod desktop;
 pub mod domains;
 pub mod identity;
 pub mod memory;
+pub mod relaunch;
 pub mod render;
 pub mod secret;
 pub mod service;

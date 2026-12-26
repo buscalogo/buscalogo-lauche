@@ -2,11 +2,14 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::sync::mpsc::channel;
 
 use buscalogo_agent_ui::api::{Client, normalize_base};
+use buscalogo_agent_ui::autostart::Folders;
 use buscalogo_agent_ui::daemon::Daemon;
 use buscalogo_agent_ui::identity::{API_ENV, APP_ID, DEFAULT_API};
+use buscalogo_agent_ui::relaunch::{RESUME, Relaunch, Resume};
 use buscalogo_agent_ui::service::{Event, Service};
 use buscalogo_agent_ui::{config, desktop, memory, render, ui};
 use fastframe_instance::{Claim, Slot};
@@ -20,11 +23,16 @@ const HELP: &str = "Uso: buscalogo-agent-ui [--api ENDEREÇO]
 
 fn main() -> ExitCode {
     memory::setup();
+    // Antes de tudo: uma atualização pode trocar o arquivo a qualquer momento.
+    let relaunch = Relaunch::here().map(Arc::new);
+    let mut resume = None;
     let mut api = std::env::var(API_ENV).ok().filter(|v| !v.trim().is_empty());
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match (arg.as_str(), args.next()) {
             ("--api", Some(address)) => api = Some(address),
+            // Só a própria janela usa, ao virar o programa novo.
+            (RESUME, Some(how)) => resume = Resume::parse(&how),
             ("--ajuda" | "--help" | "-h", _) => {
                 println!("{HELP}");
                 return ExitCode::SUCCESS;
@@ -42,7 +50,17 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match run(base) {
+    let result = run(&base, resume, relaunch.clone());
+    #[cfg(unix)]
+    let result = match relaunch.and_then(|r| Some((r.take()?, r))) {
+        // Se o programa novo não abrir, a janela de antes volta.
+        Some((resume, relaunch)) if result.is_ok() => {
+            eprintln!("não foi possível abrir a versão nova: {}", relaunch.run(&base, resume));
+            run(&base, Some(resume), None)
+        }
+        _ => result,
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");
@@ -55,7 +73,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(base: String) -> Result<(), eframe::Error> {
+fn run(base: &str, resume: Option<Resume>, relaunch: Option<Arc<Relaunch>>) -> Result<(), eframe::Error> {
     let waker = Waker::default();
     let (tx, events) = channel();
 
@@ -81,15 +99,20 @@ fn run(base: String) -> Result<(), eframe::Error> {
     fastframe_titlebar::set_enabled(true);
     let service = {
         let waker = waker.clone();
-        let daemon = Daemon::find(&base).into();
-        let mut service = Service::new(Client::new(base), tx, move || waker.wake());
+        let daemon = Daemon::find(base).into();
+        let mut service = Service::new(Client::new(base.to_owned()), tx, move || waker.wake());
         service.daemon = daemon;
+        service.autostart = Folders::here();
         service
     };
     let desktop = desktop::Desktop::new(&waker);
-    let app = ui::App::new(ui::Parts { store, config, service, events, desktop });
+    let mut app = ui::App::new(ui::Parts { store, config, service, events, desktop, relaunch });
+    if let Some(resume) = resume {
+        app.resume(resume);
+    }
 
-    Shell::new(app, &waker).run(|lease| {
+    let hidden = resume.is_some_and(|r| r.hidden);
+    Shell::new(app, &waker).start_hidden(hidden).run(|lease| {
         let options = render::options(lease.peek(ui::App::viewport), lease.peek(ui::App::first_time));
         let window = move |cc: &eframe::CreationContext<'_>| {
             #[cfg(windows)]

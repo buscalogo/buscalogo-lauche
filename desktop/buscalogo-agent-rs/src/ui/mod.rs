@@ -16,6 +16,7 @@ mod theme;
 mod title_bar;
 mod widgets;
 
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
@@ -29,6 +30,7 @@ use crate::config::{Appearance, Config, Store, WindowState};
 use crate::daemon::Kind;
 use crate::desktop::{Desktop, TrayEvent, icon};
 use crate::identity::{APP_ID, APP_NAME};
+use crate::relaunch::{Relaunch, Resume};
 use crate::service::{Event, Overview, Service, UpdateStep};
 use account::AccountView;
 use certificates::Certificates;
@@ -59,6 +61,8 @@ pub struct Parts {
     pub service: Service,
     pub events: Receiver<Event>,
     pub desktop: Desktop,
+    /// `None` onde a janela não se troca sozinha.
+    pub relaunch: Option<Arc<Relaunch>>,
 }
 
 pub struct App {
@@ -90,6 +94,13 @@ pub struct App {
     /// A consulta em andamento é de antes de a conta mudar.
     stale: bool,
     mascot: Option<TextureHandle>,
+    relaunch: Option<Arc<Relaunch>>,
+    /// Esta janela substituiu a de antes da atualização, e ainda não disse.
+    resumed: Option<Resume>,
+    /// A versão do Agent quando esta janela o encontrou.
+    first_version: Option<String>,
+    /// O Agent mudou de versão com esta janela aberta.
+    outdated: bool,
     quit: bool,
     /// A janela está fechando para a bandeja.
     hide: bool,
@@ -97,13 +108,15 @@ pub struct App {
     show: bool,
     visible: bool,
     focused: bool,
+    /// Só com o ícone perto do relógio.
+    headless: bool,
     /// Quando a janela mudou de lugar ou tamanho pela última vez.
     geometry_changed: Option<Instant>,
 }
 
 impl App {
     pub fn new(parts: Parts) -> Self {
-        let Parts { store, config, service, events, desktop } = parts;
+        let Parts { store, config, service, events, desktop, relaunch } = parts;
         Self {
             store,
             config,
@@ -125,13 +138,47 @@ impl App {
             certificates: Certificates::default(),
             stale: false,
             mascot: None,
+            relaunch,
+            resumed: None,
+            first_version: None,
+            outdated: false,
             quit: false,
             hide: false,
             show: false,
             visible: false,
             focused: false,
+            headless: false,
             geometry_changed: None,
         }
+    }
+
+    /// Continua de onde parou a janela que esta substituiu.
+    pub fn resume(&mut self, resume: Resume) {
+        if resume.ours {
+            self.service.daemon.adopt();
+        }
+        self.resumed = Some(resume);
+    }
+
+    /// Troca esta janela pelo programa novo, se a atualização trouxe um e isso
+    /// não interrompe nada.
+    fn renew(&mut self) {
+        let Some(relaunch) = self.relaunch.as_ref().filter(|_| self.outdated && !self.quit) else { return };
+        let writing = !self.headless
+            && match self.section {
+                Section::Account => self.account.typing(),
+                Section::Domains => self.domains.editing(),
+                _ => false,
+            };
+        if writing || !self.service.idle() || relaunch.asked() || !relaunch.newer() {
+            return;
+        }
+        relaunch.ask(Resume { hidden: self.headless, ours: self.service.daemon.ours() });
+    }
+
+    /// A janela vai fechar para abrir a nova.
+    fn renewing(&self) -> bool {
+        self.relaunch.as_ref().is_some_and(|r| r.asked())
     }
 
     pub fn viewport(&self) -> egui::ViewportBuilder {
@@ -189,6 +236,7 @@ impl App {
                 self.settings.update_step(step);
             }
             Event::BackupChosen(chosen) => self.account.backup_chosen(chosen),
+            Event::BackupSaved(saved) => self.account.backup_saved(saved),
             Event::Saved(result) => self.domains.saved(result, &self.service),
             Event::Probed(result) => self.domains.probed(result, &self.service),
             Event::Scanned(ports) => self.domains.scanned(ports),
@@ -216,6 +264,16 @@ impl App {
                 let changed = signed_in.is_some_and(|s| self.domains.outdated(s));
                 if self.section == Section::Domains && (back || changed) {
                     self.domains.reload(&self.service);
+                }
+                let version = &o.status.version;
+                self.outdated |= self.first_version.get_or_insert_with(|| version.clone()) != version;
+                if let Some(resume) = self.resumed.take() {
+                    let text = format!("Pronto. O BuscaLogo Agent foi atualizado para a versão {version}.");
+                    self.settings.update_step(UpdateStep::Finished(Ok(text)));
+                    if !resume.hidden {
+                        self.section = Section::Settings;
+                        self.certificates.refresh();
+                    }
                 }
                 self.domains.set_https(o.status.https());
                 self.desktop.set_status(home::summary(&o).title);
@@ -271,6 +329,7 @@ impl App {
                 _ => {}
             }
         }
+        self.renew();
         // Logo depois de ligar, o Agent leva alguns segundos para ler a conta.
         let waiting = self.overview.as_ref().is_some_and(|o| o.account.is_none());
         let every = if waiting { every.min(REFRESH_WAITING) } else { every };
@@ -450,7 +509,7 @@ fn unavailable(
 
 impl Resident for App {
     fn closed(&self) -> Closed {
-        if self.hide && !self.quit { Closed::Hide } else { Closed::Quit }
+        if self.hide && !self.quit && !self.renewing() { Closed::Hide } else { Closed::Quit }
     }
 
     fn window_gone(&mut self) {
@@ -464,10 +523,22 @@ impl Resident for App {
         crate::memory::release();
     }
 
+    fn start_hidden(&mut self) -> bool {
+        // O ícone leva um instante para aparecer; sem ele, só a janela serve.
+        (0..30).any(|_| {
+            let shown = self.desktop.has_tray();
+            if !shown {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            shown
+        })
+    }
+
     fn headless_frame(&mut self, _ctx: &egui::Context) -> Headless {
+        self.headless = true;
         let left = self.background(REFRESH_HIDDEN);
         self.hide = false;
-        if self.quit {
+        if self.quit || self.renewing() {
             Headless::Quit
         } else if std::mem::take(&mut self.show) {
             // Dados frescos ao reabrir.
@@ -482,6 +553,9 @@ impl Resident for App {
         // Só com "Sair": fechar a janela, mesmo sem bandeja, deixa a rede ativa.
         if self.quit {
             self.service.stop_daemon();
+            if let Some(relaunch) = &self.relaunch {
+                relaunch.take();
+            }
         }
         self.store.save(&self.config);
         self.store.flush();
@@ -520,6 +594,7 @@ impl eframe::App for Window {
             let v = i.viewport();
             (v.visible() != Some(false), v.focused.unwrap_or(false), v.close_requested())
         });
+        app.headless = false;
         app.visible = visible;
         app.focused = focused;
         let left = app.background(if visible { REFRESH } else { REFRESH_HIDDEN });
@@ -547,9 +622,10 @@ impl eframe::App for Window {
             ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
-        if close && !app.quit && app.config.close_to_tray && app.desktop.has_tray() {
+        let leave = app.quit || app.renewing();
+        if close && !leave && app.config.close_to_tray && app.desktop.has_tray() {
             app.hide = true;
-        } else if (app.quit || app.hide) && !close {
+        } else if (leave || app.hide) && !close {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
     }

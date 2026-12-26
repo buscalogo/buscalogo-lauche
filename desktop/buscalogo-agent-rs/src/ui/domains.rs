@@ -56,6 +56,11 @@ pub struct DomainsView {
 impl DomainsView {
     // ------------------------------------------------------------- eventos
 
+    /// Há um domínio aberto para mudar, ou um nome sendo procurado?
+    pub fn editing(&self) -> bool {
+        self.form.is_some() || !self.label.is_empty()
+    }
+
     /// Pede a lista de novo, se ainda não foi pedida.
     pub fn reload(&mut self, service: &Service) {
         if !std::mem::replace(&mut self.loading, true) {

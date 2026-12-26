@@ -85,6 +85,11 @@ impl Daemon {
         self.lock().replaced = ours;
     }
 
+    /// O Agent em execução foi aberto pela janela que esta substituiu.
+    pub fn adopt(&self) {
+        self.lock().replaced = true;
+    }
+
     /// Abre o Agent e espera ele atender. Demora: roda fora da interface.
     pub fn start(&self, client: &Client) -> Result<Started, String> {
         // Qualquer resposta, mesmo um erro, é de alguém que já está lá.
@@ -173,6 +178,28 @@ impl Daemon {
             // No meio da troca, o sucessor pode já ter chegado.
             let _ = client.shut_down();
         }
+    }
+
+    /// Para o Agent porque a pessoa pediu, seja quem for que o abriu. Devolve
+    /// se ele parou mesmo.
+    pub fn halt(&self, client: &Client) -> Result<bool, ApiError> {
+        if self.ours() {
+            self.stop(client);
+        } else {
+            match client.shut_down() {
+                // Ele pode sair antes de responder.
+                Ok(()) | Err(ApiError::Offline | ApiError::Timeout) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let started = Instant::now();
+        while started.elapsed() < GOODBYE {
+            if client.status() == Err(ApiError::Offline) {
+                return Ok(true);
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        Ok(false)
     }
 }
 

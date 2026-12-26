@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use zeroize::Zeroizing;
@@ -136,10 +136,66 @@ impl Backup {
         &self.username
     }
 
+    /// Grava a cópia em um arquivo que só esta pessoa pode ler, e devolve onde.
+    /// O arquivo provisório fica na mesma pasta, com a mesma proteção.
+    pub fn save(&self, chosen: &Path) -> Result<Saved, &'static str> {
+        const FAILED: &str = "Não foi possível salvar nesse lugar. Escolha outra pasta.";
+        let mut name = chosen.file_name().ok_or(FAILED)?.to_owned();
+        let complete = chosen.extension().is_some_and(|e| e.eq_ignore_ascii_case("json"));
+        if !complete {
+            name.push(".json");
+        }
+        let folder = chosen.parent().and_then(|p| p.canonicalize().ok()).ok_or(FAILED)?;
+        let mut path = folder.join(name);
+        if !complete && path.exists() {
+            // A janela do sistema só perguntou pelo nome sem o final.
+            return Err("Já existe um arquivo com esse nome. Escolha outro nome.");
+        }
+        if path.is_symlink() {
+            path = path.canonicalize().map_err(|_| FAILED)?;
+        }
+        if temporary(&path) {
+            return Err("Essa pasta é apagada quando o computador reinicia. Escolha outra.");
+        }
+        fastframe_file::write_private(&path, self.json()).map_err(|e| {
+            eprintln!("cópia de segurança: {:?}", e.kind());
+            FAILED
+        })?;
+        Ok(Saved { protected: protected(&path), path })
+    }
+
     /// O arquivo, como foi lido.
     pub fn json(&self) -> &[u8] {
         &self.bytes
     }
+}
+
+/// Onde a cópia ficou.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Saved {
+    pub path: PathBuf,
+    /// Falso em discos que não separam os arquivos por pessoa, como a maioria
+    /// dos pen drives.
+    pub protected: bool,
+}
+
+fn temporary(path: &Path) -> bool {
+    let common = ["/tmp", "/var/tmp", "/dev/shm"].map(PathBuf::from);
+    let own = std::env::temp_dir();
+    let own = own.canonicalize().unwrap_or(own);
+    common.iter().chain([&own]).any(|folder| path.starts_with(folder))
+}
+
+#[cfg(unix)]
+fn protected(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata().is_ok_and(|m| m.permissions().mode() & 0o077 == 0)
+}
+
+/// No Windows vale a proteção da pasta.
+#[cfg(not(unix))]
+fn protected(_: &Path) -> bool {
+    true
 }
 
 #[cfg(test)]

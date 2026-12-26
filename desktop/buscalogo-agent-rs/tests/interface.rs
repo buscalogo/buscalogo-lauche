@@ -5,12 +5,16 @@
 mod servidor;
 
 use std::net::TcpListener;
+use std::path::PathBuf;
 use std::sync::mpsc::channel;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use buscalogo_agent_ui::api::Client;
+use buscalogo_agent_ui::autostart::Folders;
 use buscalogo_agent_ui::config::{Appearance, Config, Store};
 use buscalogo_agent_ui::desktop::Desktop;
+use buscalogo_agent_ui::secret::Backup;
 use buscalogo_agent_ui::service::Service;
 use buscalogo_agent_ui::ui::{App, Parts, setup};
 use egui_kittest::Harness;
@@ -22,9 +26,14 @@ struct Tela(Harness<'static, App>);
 
 impl Tela {
     fn nova(url: &str) -> Self {
+        Self::com(url, |_| {})
+    }
+
+    fn com(url: &str, ajusta: impl FnOnce(&mut Service)) -> Self {
         let (tx, events) = channel();
         let mut service = Service::new(Client::new(url.to_owned()), tx, || {});
         service.patience = Duration::from_secs(3);
+        ajusta(&mut service);
         let store = Store::at(None);
         let app = App::new(Parts {
             store,
@@ -32,6 +41,7 @@ impl Tela {
             service,
             events,
             desktop: Desktop::default(),
+            relaunch: None,
         });
         let mut pronto = false;
         let desenha = move |ui: &mut egui::Ui, app: &mut App| {
@@ -238,7 +248,12 @@ impl Tela {
 fn primeira_conta_e_copia_de_seguranca() {
     let s = Servidor::novo();
     (s.estado().conta, s.estado().cadastro) = (false, None);
-    let mut t = Tela::nova(&s.url);
+    let pasta = pasta("copia");
+    let destino = Arc::new(Mutex::new(None));
+    let escolha = destino.clone();
+    let mut t = Tela::com(&s.url, |s| {
+        s.choose_place = Arc::new(move |nome| escolha.lock().unwrap().clone().map(|p: PathBuf| p.join(nome)));
+    });
     t.clica("Criar minha conta");
     t.escreve("Nome de usuário", "Bia");
     t.escreve("Senha nova", "senha-da-bia");
@@ -260,13 +275,36 @@ fn primeira_conta_e_copia_de_seguranca() {
     // Nem a senha nem o tamanho dela ficam em algum lugar da tela.
     assert!(!format!("{:?}", t.0.root()).contains("senha-da-bia"));
 
-    // A cópia vai do Agent para o navegador, sem passar pelo app.
-    t.0.get_by_role_and_label(egui::accesskit::Role::Button, "Salvar a cópia de segurança").click();
-    t.0.step();
-    assert_eq!(t.navegador(), Some(format!("{}/api/account/export", s.url)));
+    // Quem desiste da janela de salvar nem chega a pedir a chave ao Agent.
+    let exportou = |s: &Servidor| s.estado().pedidos.iter().any(|p| p.caminho.contains("export"));
+    t.clica("Salvar a cópia de segurança");
+    t.espera("Nada foi salvo.");
+    assert!(!exportou(&s) && !t.tem("Já guardei o arquivo"));
+    *destino.lock().unwrap() = Some("/tmp".into());
+    t.clica("Salvar a cópia de segurança");
+    t.espera("Essa pasta é apagada quando o computador reinicia");
+    *destino.lock().unwrap() = Some(pasta.clone());
+    t.clica("Salvar a cópia de segurança");
+    t.espera("Cópia salva em ");
+    let arquivo = pasta.join("buscalogo-backup-bia.json");
+    assert_eq!(Backup::read(&arquivo).unwrap().username(), "bia");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(arquivo.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    assert_eq!(std::fs::read_dir(&pasta).unwrap().count(), 1, "sem arquivo provisório");
+    std::fs::remove_dir_all(&pasta).unwrap();
+    assert!(!format!("{:?}", t.0.root()).contains(&"ab".repeat(8)));
     t.clica("Já guardei o arquivo");
     t.espera("Você disse que já guardou a cópia desta conta.");
-    assert!(!s.estado().pedidos.iter().any(|p| p.caminho.contains("export")));
+}
+
+/// Uma pasta que não é temporária: ali a cópia de segurança é recusada.
+fn pasta(nome: &str) -> PathBuf {
+    let pasta = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{nome}-{}", std::process::id()));
+    std::fs::create_dir_all(&pasta).unwrap();
+    pasta
 }
 
 #[test]
@@ -652,6 +690,43 @@ fn inicia_com_o_computador() {
     t.clica("Não iniciar sozinho");
     t.espera("O Agent não abre mais sozinho");
     assert_eq!(caminhos(&s), ["/api/autostart/enable", "/api/autostart/disable"]);
+}
+
+#[test]
+fn o_pacote_que_abre_sozinho_nao_fica_escondido() {
+    let s = Servidor::novo();
+    let raiz = pasta("inicio");
+    let sistema = raiz.join("todos/autostart");
+    std::fs::create_dir_all(&sistema).unwrap();
+    std::fs::write(sistema.join("buscalogo-agent.desktop"), "[Desktop Entry]\nExec=/x\n").unwrap();
+    let pastas = Folders::new([raiz.join("pessoa"), raiz.join("todos")]);
+    let mut t = Tela::com(&s.url, |s| s.autostart = Some(pastas));
+    t.espera("Tudo funcionando");
+    t.clica("Ajustes");
+    // O Agent diz que não; o arquivo do pacote diz que sim.
+    t.espera("O Agent abre sozinho");
+    t.clica("Não iniciar sozinho");
+    t.espera("O programa instalado ainda abre sozinho");
+    assert!(t.tem("O Agent abre sozinho"));
+    assert_eq!(caminhos(&s), ["/api/autostart/disable"]);
+    std::fs::remove_dir_all(raiz).unwrap();
+}
+
+#[test]
+fn para_o_agent_so_com_a_confirmacao() {
+    let s = Servidor::novo();
+    let mut t = ajustes(&s);
+    t.clica("Parar o Agent");
+    t.espera("A rede e os seus sites param neste computador");
+    t.clica("Cancelar");
+    assert!(s.mudancas().is_empty());
+    t.clica("Parar o Agent");
+    t.clica("Parar agora");
+    t.espera("O Agent não está em execução");
+    assert_eq!(caminhos(&s), ["/api/shutdown"]);
+    s.estado().fora_ate = None;
+    t.espera("Fechar esta janela não para o Agent");
+    assert!(!t.tem("Parar agora") && !t.tem("continua funcionando. Tente"));
 }
 
 #[test]
