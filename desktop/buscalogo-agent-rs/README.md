@@ -105,7 +105,8 @@ a janela é compilada no computador que gera o pacote, e `scripts/confere-janela
 que exija mais. O release a compila à parte, em um Ubuntu 22.04, e a entrega pronta aos outros passos
 (`RUST_PRONTA=1`).
 
-No Linux é a janela que inicia o Agent. Se ela não abrir (driver de vídeo, biblioteca que falta) ou cair,
-o `launch.sh` inicia o Agent sem ela e avisa a pessoa, com um botão para o painel. O pacote exige antes
-de instalar (`Pre-Depends`) as bibliotecas sem as quais a janela não abre em X11; as do Wayland são só
+No Linux é a janela que inicia o Agent. Se ela não abrir (driver de vídeo, biblioteca que falta), o
+`launch.sh` inicia o Agent sem ela e avisa a pessoa, com um botão para o painel. Para saber que ela abriu,
+ele cria um arquivo que a janela apaga depois do primeiro quadro (`src/opening.rs`): se ela sair com erro
+mais tarde, como no fim da sessão, nada é iniciado. O pacote exige antes de instalar (`Pre-Depends`) as bibliotecas sem as quais a janela não abre em X11; as do Wayland são só
 recomendadas.
