@@ -14,6 +14,7 @@ const APP_TITLE = IS_DNS ? "BuscaLogo DNS" : "BuscaLogo Agent";
 const DAEMON_NAME = IS_DNS ? "buscalogo-dnsd" : "buscalogo-agentd";
 const INSTALL_DIR = IS_DNS ? "/opt/buscalogo-dns" : "/opt/buscalogo";
 const HOME_URL = "https://buscalogo.bl/";
+const REGISTRY_URL = "https://registro.bl/";
 const WIN_SERVICE = "BuscaLogoAgent";
 const IS_WIN = typeof NL_OS !== "undefined" && NL_OS === "Windows";
 
@@ -546,6 +547,10 @@ window.addEventListener("message", async (ev) => {
   if (IS_DNS && msg?.type === "buscalogo-open-home") {
     // Endereço fixo: a página não escolhe o que abrir.
     await Neutralino.os.open(HOME_URL).catch(e => console.error("abrir BuscaLogo:", e));
+    return;
+  }
+  if (msg?.type === "buscalogo-open-registry") {
+    await Neutralino.os.open(REGISTRY_URL).catch(e => console.error("abrir registro.bl:", e));
     return;
   }
   if (!msg || msg.type !== "buscalogo:save-file" || !ev.source) return;

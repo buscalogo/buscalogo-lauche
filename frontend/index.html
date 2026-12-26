@@ -52,22 +52,9 @@
 <section id="dom" style="display:none">
   <button class="dns-home-link" id="dom-back">← Voltar</button>
   <h2>Meus domínios</h2>
-  <p>No site você procura nomes, registra e escolhe para onde cada um vai. Ele usa este computador como sua conta.</p>
-  <a class="btn green dns-home-btn" href="https://registro.bl/" target="_blank" rel="noopener">Abrir o registro.bl</a>
+  <p>Registrar e ajustar domínios é feito no site. Este programa assina os pedidos com a chave guardada neste computador.</p>
+  <a class="btn green dns-home-btn" href="https://registro.bl/" data-open-registry target="_blank" rel="noopener">Abrir o registro.bl</a>
   <div id="dom-list"></div>
-  <form id="dom-form">
-    <h3>Registrar um nome</h3>
-    <div class="dom-row">
-      <input id="dom-name" aria-label="Nome do domínio" placeholder="padaria" maxlength="63" autocomplete="off" autocapitalize="none" spellcheck="false" required>
-      <select id="dom-tld" aria-label="Terminação"><option>.bl</option><option>.lo</option></select>
-      <button class="btn green" id="dom-register">Registrar</button>
-    </div>
-    <details>
-      <summary>Meu site fica em outro computador</summary>
-      <input id="dom-addr" aria-label="Endereço na rede BuscaLogo" placeholder="200:…" autocomplete="off" spellcheck="false">
-      <p>Em branco, o domínio aponta para este computador.</p>
-    </details>
-  </form>
   <p id="dom-msg" role="status"></p>
   <div class="dom-box">
     <h3>Código de recuperação</h3>
@@ -567,12 +554,11 @@
   </div>
 
   <div class="card" style="margin-top:16px">
-    <div class="card-head"><h2>Registro .bl / .lo (ledger)</h2><span id="registry-gossip-badge" class="badge">—</span></div>
-    <p class="hint">Publica o domínio na mesh via registry seed (GossipSub + Ygg). Outros Agents resolvem o AAAA e acessam seu site — o conteúdo fica neste nó.</p>
+    <div class="card-head"><h2>Domínios .bl / .lo</h2><span id="registry-gossip-badge" class="badge">—</span></div>
+    <p class="hint">Registrar e ajustar domínios é feito no site registro.bl. Este programa assina os pedidos com a chave da sua conta. Abaixo, só para consulta, os domínios da rede que este computador conhece.</p>
     <div class="card-body">
       <div class="site-form-row">
-        <input id="registry-domain" type="text" placeholder="receitas.bl ou loja.lo" class="site-input">
-        <button id="registry-register" class="btn green" type="button">Registrar (AAAA auto)</button>
+        <a class="btn green" href="https://registro.bl/" data-open-registry target="_blank" rel="noopener">Abrir o registro.bl</a>
         <button id="registry-sync" class="btn" type="button">Sincronizar</button>
         <button id="registry-refresh" class="btn" type="button">Atualizar lista</button>
       </div>

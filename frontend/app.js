@@ -262,7 +262,7 @@ async function fetchStatus() {
           if (mode === "ca") {
             tlsHint.innerHTML = `HTTPS :${w.tls_port || 443} ativo com <b>CA BuscaLogo</b>. Instale a raiz abaixo para confiar em todos os .bl/.lo.`;
           } else if (mode === "self_signed") {
-            tlsHint.innerHTML = `HTTPS :${w.tls_port || 443} ativo (certificado <b>self-signed</b> — registre o domínio e use Renovar, ou aguarde o registry).`;
+            tlsHint.innerHTML = `HTTPS :${w.tls_port || 443} ativo (certificado <b>self-signed</b> — registre o domínio no registro.bl e use Renovar, ou aguarde o registry).`;
           } else {
             tlsHint.innerHTML = `HTTPS :${w.tls_port || 443} ativo (mode=${escapeHtml(mode)}).`;
           }
@@ -1122,7 +1122,6 @@ async function refreshDomains() {
   if (!d) return;
   // Enquanto o registro não abre, quem não tem domínio nem vê o botão.
   $("#dns-home-domains").style.display = d.ativo || d.dominios.length ? "" : "none";
-  $("#dom-form").style.display = d.ativo ? "" : "none";
   if (d.chave) $("#dom-key").textContent = d.chave;
   const list = $("#dom-list");
   list.replaceChildren();
@@ -1141,8 +1140,6 @@ async function refreshDomains() {
       return b;
     };
     item.append(link, where,
-      button("Mudar endereço", b => domAsk(item, b, "Novo endereço (em branco = este computador)", "Salvar", v =>
-        domRun(b, "Mudando…", async () => { await domPost("endereco", { dominio: x.dominio, endereco: v }); return `Pronto, ${x.dominio} mudou de endereço.`; }))),
       button("Transferir", b => domAsk(item, b, `Chave de quem vai receber ${x.dominio}. Não dá para desfazer.`, "Transferir para sempre", v =>
         domRun(b, "Transferindo…", async () => { await domPost("transferir", { dominio: x.dominio, chave: v }); return `Pronto, ${x.dominio} foi transferido.`; }))));
     list.append(item);
@@ -1171,8 +1168,8 @@ function openDomains() {
   refreshDomains();
 }
 
-// registro.bl manda para cá com #registrar=nome.bl: o nome vem preenchido, mas só vale se a
-// pessoa clicar em Registrar.
+// registro.bl manda para cá com #registrar=nome.bl quando o navegador não o deixa falar com este
+// programa. O registro é só no site: a pessoa precisa saber como voltar e conseguir.
 function domFromLink() {
   if (location.hash === "#dominios") {
     history.replaceState(null, "", location.pathname);
@@ -1182,12 +1179,16 @@ function domFromLink() {
   const m = location.hash.match(/^#registrar=([a-z0-9-]{1,63})(\.bl|\.lo)$/);
   if (!m) return;
   history.replaceState(null, "", location.pathname);
-  $("#dom-name").value = m[1];
-  $("#dom-tld").value = m[2];
   openDomains();
-  domMsg(`Clique em Registrar para confirmar ${m[1]}${m[2]}.`);
-  $("#dom-register").focus();
+  domMsg(`Para registrar ${m[1]}${m[2]}, volte ao registro.bl, permita que o navegador acesse aplicativos deste dispositivo e tente de novo.`);
 }
+
+// Dentro da janela do programa um link não abre o navegador: quem abre é a página de fora.
+document.querySelectorAll("[data-open-registry]").forEach(a => a.addEventListener("click", e => {
+  if (window.parent === window) return;
+  e.preventDefault();
+  window.parent.postMessage({ type: "buscalogo-open-registry" }, "*");
+}));
 
 function initDomains() {
   $("#dns-home-domains").addEventListener("click", openDomains);
@@ -1198,15 +1199,6 @@ function initDomains() {
     $("#dom-code").style.display = $("#dom-save").style.display = "none";
     $("#dom-show").style.display = "";
     domMsg("");
-  });
-  $("#dom-form").addEventListener("submit", e => {
-    e.preventDefault();
-    const name = $("#dom-name").value.trim().toLowerCase().replace(/\.(bl|lo)$/, "") + $("#dom-tld").value;
-    domRun($("#dom-register"), "Registrando…", async () => {
-      await domPost("registrar", { dominio: name, endereco: $("#dom-addr").value });
-      $("#dom-name").value = $("#dom-addr").value = "";
-      return `Pronto, ${name} é seu. Guarde o código de recuperação abaixo.`;
-    });
   });
   $("#dom-show").addEventListener("click", async () => {
     try {
@@ -2383,36 +2375,6 @@ async function refreshRegistry() {
   }
 }
 
-async function registryRegister() {
-  const domain = $("#registry-domain")?.value?.trim();
-  const msg = $("#registry-msg");
-  if (msg) { msg.style.display = "none"; msg.textContent = ""; msg.style.color = ""; }
-  if (!domain) { toast("Informe o domínio .bl ou .lo"); return; }
-  try {
-    const r = await fetch("/api/registry/register", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ domain }),
-    });
-    const d = await r.json();
-    if (!r.ok || d.ok === false) throw new Error(d.error || "falha no registro");
-    toast("Domínio registrado — AAAA Ygg publicado no ledger");
-    if (msg) {
-      msg.style.display = "block";
-      msg.textContent = d.hint || "OK";
-    }
-    refreshRegistry();
-  } catch (e) {
-    if (msg) {
-      msg.style.display = "block";
-      msg.style.color = "var(--red)";
-      msg.textContent = String(e.message || e);
-    }
-    toast("Erro: " + (e.message || e), 4000);
-  }
-}
-
 async function registrySync() {
   const msg = $("#registry-msg");
   if (msg) {
@@ -2721,7 +2683,6 @@ document.addEventListener("click", (ev) => {
     if (key) copyText(key);
   }
   if (ev.target.id === "site-add") addSite();
-  if (ev.target.id === "registry-register") registryRegister();
   if (ev.target.id === "registry-sync") registrySync();
   if (ev.target.id === "ports-refresh") refreshNetworkPorts();
   if (ev.target.id === "registry-refresh") refreshRegistry();

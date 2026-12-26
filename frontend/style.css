@@ -733,7 +733,7 @@ body.profile-dns:not(.dns-details) main { display: none; }
 #dom h2 { font-size: 26px; margin: 12px 0 16px; }
 #dom h3 { font-size: 17px; margin: 0 0 10px; }
 #dom p { color: var(--muted); font-size: 14px; margin: 8px 0; }
-#dom input, #dom select, #dom textarea { font: inherit; font-size: 16px; padding: 11px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--panel); color: var(--text); min-width: 0; }
+#dom input, #dom textarea { font: inherit; font-size: 16px; padding: 11px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--panel); color: var(--text); min-width: 0; }
 #dom textarea, #dom details input { width: 100%; margin: 10px 0; }
 #dom details { margin-top: 14px; font-size: 14px; }
 #dom summary { cursor: pointer; color: var(--muted); }
