@@ -417,3 +417,39 @@ func TestChaveSemCadastroApareceNaSituacao(t *testing.T) {
 		t.Errorf("situação: %v", me["chave"])
 	}
 }
+
+// Cadastro muito antigo, sem a chave pública: a senha dele só vale enquanto a chave deste
+// computador não for de outro cadastro.
+func TestCadastroSemChavePublica(t *testing.T) {
+	s, _, _ := comConta(t)
+	docs, err := s.cadastros()
+	if err != nil || len(docs) != 1 {
+		t.Fatal(len(docs), err)
+	}
+	docs[0].PublicKey = ""
+	if err := s.putUser(docs[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := New(nil, nil).Register("akira", "secret34", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := New(nil, nil).Login("akira", "secret12"); err == nil {
+		t.Error("a senha antiga assumiu a chave nova")
+	}
+	if u, _, err := New(nil, nil).Login("akira", "secret34"); err != nil || u.ID == docs[0].UserID {
+		t.Errorf("a conta nova: %v", err)
+	}
+}
+
+func TestCadastroSemChavePublicaSozinhoEntra(t *testing.T) {
+	s, _, _ := comConta(t)
+	docs, _ := s.cadastros()
+	docs[0].PublicKey = ""
+	if err := s.putUser(docs[0]); err != nil {
+		t.Fatal(err)
+	}
+	u, _, err := New(nil, nil).Login("akira", "secret12")
+	if err != nil || u.PublicKey == "" {
+		t.Errorf("%v", err)
+	}
+}

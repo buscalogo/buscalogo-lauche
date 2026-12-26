@@ -810,7 +810,14 @@ func (s *Service) Login(username, password string) (*PublicUser, string, error) 
 	want := hex.EncodeToString(priv.Public().(ed25519.PublicKey))
 	i := slices.IndexFunc(docs, func(d *userDoc) bool { return d.PublicKey == want })
 	if i < 0 {
-		i = slices.IndexFunc(docs, func(d *userDoc) bool { return d.PublicKey == "" })
+		// Cadastro muito antigo, sem a chave pública: só assume a chave se ela não for de outro.
+		todos, err := s.cadastros()
+		if err != nil {
+			return nil, "", err
+		}
+		if !slices.ContainsFunc(todos, func(d *userDoc) bool { return d.PublicKey == want }) {
+			i = slices.IndexFunc(docs, func(d *userDoc) bool { return d.PublicKey == "" })
+		}
 	}
 	if i < 0 {
 		return nil, "", fmt.Errorf("a chave guardada neste computador é de outra conta; para entrar com esta, restaure o backup dela")
