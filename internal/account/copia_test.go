@@ -189,3 +189,15 @@ func TestRestaurarSemBancoValeQuandoEleVolta(t *testing.T) {
 		t.Error("o banco ficou sem o cadastro")
 	}
 }
+
+// Sem conseguir olhar, não se afirma que falta a chave.
+func TestNaDuvidaHaChave(t *testing.T) {
+	arq := filepath.Join(t.TempDir(), "x")
+	if err := os.WriteFile(arq, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BUSCALOGO_HOME", arq) // não é uma pasta
+	if !temArquivoDeChave() {
+		t.Error("disse que não há chave")
+	}
+}

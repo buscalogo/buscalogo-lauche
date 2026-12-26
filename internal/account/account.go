@@ -408,7 +408,7 @@ func (s *Service) situacaoDaChave() string {
 func temArquivoDeChave() bool {
 	path, err := keyPath()
 	if err != nil {
-		return false
+		return true
 	}
 	_, err = os.Lstat(path)
 	return !errors.Is(err, os.ErrNotExist)
