@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -101,5 +102,60 @@ func TestRotaDeEntradaAvisaChaveDanificada(t *testing.T) {
 	w, d := chama(pedido{"POST", "/api/account/login", corpo, "", painel})
 	if w.Code != 409 || d["chave_ausente"] != true || d["chave_danificada"] != true {
 		t.Errorf("%d %v", w.Code, d)
+	}
+}
+
+func TestRotaDaContaDescreveAChave(t *testing.T) {
+	chave, chama := comConta(t, "0.0.0.0:9970")
+	me := func(de string) any {
+		_, d := chama(pedido{"GET", "/api/account/me", "", de, ""})
+		return d["chave"]
+	}
+	if v := me(""); v != nil {
+		t.Errorf("computador novo: %v", v)
+	}
+	if w, d := chama(pedido{"POST", "/api/account/register", `{"username":"akira","password":"secret12"}`, "", painel}); w.Code != 200 {
+		t.Fatal(d)
+	}
+	antes, _ := os.ReadFile(chave)
+	// A troca de quem perdeu a chave não passa com a chave boa.
+	const perdida = `{"username":"akira","password":"secret34","substituir_conta":true,"chave_perdida":true}`
+	w, d := chama(pedido{"POST", "/api/account/register", perdida, "", painel})
+	if w.Code != 409 || d["chave"] != "ok" || !strings.Contains(d["error"].(string), "funcionando") {
+		t.Errorf("%d %v", w.Code, d)
+	}
+	if agora, _ := os.ReadFile(chave); string(agora) != string(antes) {
+		t.Fatal("a chave mudou")
+	}
+}
+
+func TestRotaDaContaAvisaChaveSemCadastro(t *testing.T) {
+	chave, chama := comConta(t, "0.0.0.0:9970")
+	if err := os.MkdirAll(filepath.Dir(chave), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(chave, []byte("xx"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, d := chama(pedido{"GET", "/api/account/me", "", "", ""}); d["chave"] != "sem_cadastro" || d["has_account"] != false {
+		t.Errorf("chave sem cadastro: %v", d)
+	}
+	if _, d := chama(pedido{"GET", "/api/account/me", "", "192.168.0.9:1", ""}); d["chave"] != nil {
+		t.Errorf("contou para a rede: %v", d)
+	}
+	if w, d := chama(pedido{"POST", "/api/account/register", `{"username":"akira","password":"secret12"}`, "", painel}); w.Code != 409 || d["conta_existente"] != true {
+		t.Errorf("criar conta: %d %v", w.Code, d)
+	}
+}
+
+// O painel, com uma página simulada: quem perdeu a chave acha a saída, e quem tem a chave boa não
+// a vê. Precisa do Node; sem ele é pulado.
+func TestPainelOfereceASaidaCerta(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("sem o Node")
+	}
+	if out, err := exec.Command(node, "testdata/conta_painel.js", "../../frontend/app.js").CombinedOutput(); err != nil {
+		t.Errorf("%v\n%s", err, out)
 	}
 }

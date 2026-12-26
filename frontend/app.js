@@ -1363,11 +1363,14 @@ function applyAccountMe(d) {
   }
   const hasAccount = d.has_account === true;
   const loggedIn = d.logged_in === true;
+  // Pela rede, antes de entrar, a situação da chave não vem: fica a última conhecida.
+  if (loggedIn) setKeyState("ok");
+  else if (d.chave) setKeyState(d.chave);
+  else if (!hasAccount) setKeyState("");
   if (!hasAccount) {
     setSetupGate(true, "register");
   } else if (!loggedIn) {
     setSetupGate(true, "login");
-    if (d.chave && d.chave !== "ok" && $("#gate-lost-key")?.style.display === "none") showLostKey(true);
   } else {
     setSetupGate(false, "");
   }
@@ -1441,7 +1444,47 @@ Se você ainda pode encontrar o arquivo do backup, cancele e procure-o antes.
 
 Criar outra conta mesmo assim?`;
 
-async function registerAccount(username, password, warning = REPLACE_WARNING) {
+// Há o arquivo de uma chave, mas nenhum cadastro: não há conta em que entrar.
+const ORPHAN_KEY_WARNING = `Este computador tem a chave de uma conta, mas não o cadastro dela.
+
+Se você criar outra conta:
+• os domínios .bl e .lo registrados com essa chave só voltam com o backup daquela conta; a conta nova não consegue alterá-los nem transferi-los;
+• uma cópia da chave atual fica guardada na pasta de dados do BuscaLogo, mas não conte só com ela.
+
+Se você tem o arquivo do backup, cancele e restaure-o.
+
+Criar outra conta mesmo assim?`;
+
+// Situação da chave deste computador, como /api/account/me informa: "ok", "ausente", "danificada",
+// "outra" (de uma conta sem cadastro aqui), "sem_cadastro" ou "" (não se sabe, ou não há conta).
+let keyState = "";
+const keyIsLost = () => ["ausente", "danificada", "outra"].includes(keyState);
+
+// Mostra ou esconde a saída de quem não tem backup. Só mexe no formulário quando a situação muda,
+// para não reabrir o que a pessoa fechou nem apagar o que ela está escrevendo.
+function setKeyState(state) {
+  const wasLost = keyIsLost();
+  if (state === "sem_cadastro" && keyState !== state) openBackupForm("#setup-import-file");
+  keyState = state;
+  const lost = keyIsLost();
+  const box = $("#gate-lost-key");
+  if (box) box.style.display = lost ? "block" : "none";
+  const orphan = $("#setup-orphan-key");
+  if (orphan) orphan.style.display = state === "sem_cadastro" ? "block" : "none";
+  if (lost && !wasLost) openBackupForm("#gate-import-file");
+  if (!lost && wasLost) {
+    for (const id of ["#gate-new-password", "#gate-new-password-confirm"]) if ($(id)) $(id).value = "";
+    const form = $("#gate-new-username")?.closest("details");
+    if (form) form.open = false;
+  }
+}
+
+function replaceWarning() {
+  if (keyIsLost()) return LOST_KEY_WARNING;
+  return keyState === "sem_cadastro" ? ORPHAN_KEY_WARNING : REPLACE_WARNING;
+}
+
+async function registerAccount(username, password) {
   const send = async (extra) => {
     const r = await fetch("/api/account/register", {
       method: "POST",
@@ -1453,8 +1496,10 @@ async function registerAccount(username, password, warning = REPLACE_WARNING) {
   };
   let { r, d } = await send({});
   if (r.status === 409 && d.conta_existente) {
-    if (!window.confirm(warning)) throw new Error("Nada foi mudado: nenhuma conta foi criada. Entre com a conta deste computador ou restaure o backup dela.");
-    ({ r, d } = await send({ substituir_conta: true }));
+    const lost = keyIsLost();
+    if (!window.confirm(replaceWarning())) throw new Error("Nada foi mudado: nenhuma conta foi criada. Entre com a conta deste computador ou restaure o backup dela.");
+    ({ r, d } = await send(lost ? { substituir_conta: true, chave_perdida: true } : { substituir_conta: true }));
+    if (d.chave) setKeyState(d.chave); // a chave voltou a servir: esta saída não é mais para agora
   }
   if (!r.ok || d.ok === false) throw new Error(d.error || "falha no cadastro");
   return d;
@@ -1533,13 +1578,6 @@ async function accountLogout() {
   toast("Sessão encerrada — faça login para continuar");
 }
 
-// A saída de quem não tem backup só aparece quando a chave deste computador não serve.
-function showLostKey(lost) {
-  const box = $("#gate-lost-key");
-  if (box) box.style.display = lost ? "block" : "none";
-  if (lost) openBackupForm("#gate-import-file");
-}
-
 async function gateNewAccount() {
   const username = $("#gate-new-username")?.value?.trim();
   const password = $("#gate-new-password")?.value || "";
@@ -1549,7 +1587,7 @@ async function gateNewAccount() {
     return;
   }
   try {
-    const d = await registerAccount(username, password, LOST_KEY_WARNING);
+    const d = await registerAccount(username, password);
     applyAccountMe(d.me || { logged_in: true, user: d.user, signing: true, has_account: true });
     toast("Conta criada — baixe o backup com a chave!", 5000);
   } catch (e) {
@@ -1569,7 +1607,7 @@ async function gateLogin() {
       body: JSON.stringify({ username, password }),
     });
     const d = await r.json();
-    if (d.chave_ausente) showLostKey(true);
+    if (d.chave_ausente) setKeyState(d.chave_danificada ? "danificada" : "ausente");
     if (!r.ok) throw new Error(d.error || "falha no login");
     applyAccountMe(d.me || { logged_in: true, user: d.user, signing: true, has_account: true });
     toast("Login ok — sistema liberado");

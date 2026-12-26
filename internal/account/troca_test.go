@@ -9,7 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	"buscalogo-agent/internal/config"
+	"buscalogo-agent/internal/couchdb"
 	"buscalogo-agent/internal/guarda"
+	"buscalogo-agent/internal/logx"
 )
 
 // comConta prepara uma pasta temporária com uma conta criada e devolve a chave gravada.
@@ -451,5 +454,74 @@ func TestCadastroSemChavePublicaSozinhoEntra(t *testing.T) {
 	u, _, err := New(nil, nil).Login("akira", "secret12")
 	if err != nil || u.PublicKey == "" {
 		t.Errorf("%v", err)
+	}
+}
+
+// A troca de quem perdeu a chave não serve para trocar uma conta que funciona.
+func TestTrocaPorChavePerdidaSoSemChave(t *testing.T) {
+	s, chave, _ := comConta(t)
+	antes := le(t, chave)
+	if _, _, err := s.RegisterSemChave("akira", "secret34"); !errors.Is(err, ErrChaveServe) {
+		t.Fatalf("com a chave boa: %v", err)
+	}
+	if !bytes.Equal(antes, le(t, chave)) || len(separadas(t, chave)) != 0 {
+		t.Fatal("a chave mudou")
+	}
+	if err := os.Remove(chave); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.RegisterSemChave("akira", "secret34"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := New(nil, nil).Login("akira", "secret34"); err != nil {
+		t.Error(err)
+	}
+}
+
+// Chave sem nenhum cadastro: criar conta é recusado, e a consulta precisa dizer por quê.
+func TestChaveSemNenhumCadastro(t *testing.T) {
+	_, chave, _ := comConta(t)
+	dir, err := usersDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	s := New(nil, nil)
+	for _, conteudo := range [][]byte{le(t, chave), []byte("xx")} {
+		if err := os.WriteFile(chave, conteudo, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if me := s.Me(); me["chave"] != "sem_cadastro" || me["has_account"] != false || me["setup_required"] != true {
+			t.Errorf("%v", me)
+		}
+		if _, _, err := s.Register("akira", "secret12", false); !errors.Is(err, ErrContaExiste) {
+			t.Errorf("criar por cima: %v", err)
+		}
+	}
+	if err := os.Remove(chave); err != nil {
+		t.Fatal(err)
+	}
+	if me := s.Me(); me["chave"] != nil {
+		t.Errorf("sem conta nenhuma: %v", me["chave"])
+	}
+}
+
+// Com o CouchDB fora do ar não dá para dizer que falta o cadastro: ele pode estar lá.
+func TestCouchForaDoArNaoViraFaltaDeCadastro(t *testing.T) {
+	_, _, _ = comConta(t)
+	dir, _ := usersDir()
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.CouchDB.Enabled, cfg.CouchDB.Port = true, 1 // nada escuta aqui
+	s := New(couchdb.New(cfg, logx.NewBuffer(16)), nil)
+	if !s.useCouch() {
+		t.Fatal("o teste precisa do CouchDB ligado")
+	}
+	if me := s.Me(); me["chave"] != nil {
+		t.Errorf("%v", me)
 	}
 }

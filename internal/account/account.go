@@ -26,6 +26,9 @@ import (
 // ErrContaExiste recusa criar uma conta por cima da que já está neste computador.
 var ErrContaExiste = errors.New("este computador já tem uma conta, e os domínios dela só podem ser mudados com a chave que está aqui; entre com essa conta ou restaure o backup dela")
 
+// ErrChaveServe recusa a troca de quem perdeu a chave quando ela está aqui e funciona.
+var ErrChaveServe = errors.New("a chave da conta deste computador está funcionando; entre com essa conta ou restaure o backup dela")
+
 // ErrChaveDanificada recusa entrar quando o arquivo da chave existe, mas não serve.
 var ErrChaveDanificada = errors.New("a chave desta conta está danificada ou ilegível neste computador; restaure o backup da conta (arquivo salvo com “Baixar backup + chave”)")
 
@@ -391,6 +394,21 @@ func (s *Service) situacaoDaChave() string {
 	return "ok"
 }
 
+// chaveSemCadastro diz se há um arquivo de chave, bom ou não, e nenhum cadastro. Nesse estado
+// Register recusa sem a confirmação, embora HasAccount seja falso. Com o CouchDB fora do ar não dá
+// para saber: o cadastro pode estar lá.
+func (s *Service) chaveSemCadastro() bool {
+	path, err := keyPath()
+	if err != nil {
+		return false
+	}
+	if _, err := os.Lstat(path); err != nil {
+		return false
+	}
+	docs, err := s.cadastros()
+	return err == nil && len(docs) == 0
+}
+
 func readPrivateKey() (ed25519.PrivateKey, error) {
 	path, err := keyPath()
 	if err != nil {
@@ -713,6 +731,16 @@ func (s *Service) SignScrape(docID, rawURL, updatedAt string) (createdBy any, si
 // recusa com ErrContaExiste, a menos que substituir venha marcado: aí a chave anterior fica
 // guardada com a data no nome.
 func (s *Service) Register(username, password string, substituir bool) (*PublicUser, string, error) {
+	return s.registra(username, password, substituir, false)
+}
+
+// RegisterSemChave cria outra conta para quem perdeu a chave da que está aqui. Se a chave ainda
+// serve, recusa: trocar uma conta que funciona é com Register, depois do aviso certo.
+func (s *Service) RegisterSemChave(username, password string) (*PublicUser, string, error) {
+	return s.registra(username, password, true, true)
+}
+
+func (s *Service) registra(username, password string, substituir, semChave bool) (*PublicUser, string, error) {
 	if err := s.available(); err != nil {
 		return nil, "", err
 	}
@@ -725,6 +753,9 @@ func (s *Service) Register(username, password string, substituir bool) (*PublicU
 	}
 	s.trocaMu.Lock()
 	defer s.trocaMu.Unlock()
+	if semChave && s.situacaoDaChave() == "ok" {
+		return nil, "", ErrChaveServe
+	}
 	if !substituir {
 		if tem, err := s.temConta(); err != nil {
 			return nil, "", err
@@ -889,6 +920,8 @@ func (s *Service) Me() map[string]any {
 		out["chave"] = "ok"
 	} else if has {
 		out["chave"] = s.situacaoDaChave()
+	} else if s.chaveSemCadastro() {
+		out["chave"] = "sem_cadastro"
 	}
 	if u := s.Current(); u != nil {
 		out["user"] = u

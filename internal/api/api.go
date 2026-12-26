@@ -900,6 +900,9 @@ func (s *Server) handleAccountRegister(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 		// Replace só vem marcado depois que a pessoa leu o aviso e confirmou.
 		Replace bool `json:"substituir_conta"`
+		// LostKey: a pessoa confirmou o aviso de quem perdeu a chave, que não serve para trocar
+		// uma conta que funciona.
+		LostKey bool `json:"chave_perdida"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "JSON inválido")
@@ -910,7 +913,17 @@ func (s *Server) handleAccountRegister(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "a conta só pode ser substituída no painel deste computador")
 		return
 	}
-	user, token, err := s.account.Register(body.Username, body.Password, body.Replace)
+	register := func() (*account.PublicUser, string, error) {
+		if body.Replace && body.LostKey {
+			return s.account.RegisterSemChave(body.Username, body.Password)
+		}
+		return s.account.Register(body.Username, body.Password, body.Replace)
+	}
+	user, token, err := register()
+	if errors.Is(err, account.ErrChaveServe) {
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": err.Error(), "conta_existente": true, "chave": "ok"})
+		return
+	}
 	if errors.Is(err, account.ErrContaExiste) {
 		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": err.Error(), "conta_existente": true})
 		return
