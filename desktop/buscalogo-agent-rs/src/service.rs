@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::api::models::{Account, Availability, Certificate, KeyState, Mesh, Status, Update};
 use crate::api::{ApiError, Client};
@@ -17,6 +17,9 @@ use crate::secret::{Backup, Password};
 const PROBE: Duration = Duration::from_secs(4);
 /// Conferências ao mesmo tempo.
 const PROBES: usize = 8;
+
+/// O reinício leva uns quinze segundos; computadores lentos, bem mais.
+const PATIENCE: Duration = Duration::from_secs(150);
 
 /// O que a tela "Início" mostra.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -44,6 +47,13 @@ pub enum Event {
         name: String,
         result: Result<(), ApiError>,
     },
+    /// Fim de um ajuste deste computador.
+    Set {
+        setting: Setting,
+        result: Result<Outcome, ApiError>,
+    },
+    /// Andamento da atualização do Agent.
+    Update(UpdateStep),
     /// A conta depois de criar, entrar, sair ou recuperar.
     Account {
         change: AccountChange,
@@ -59,6 +69,37 @@ pub enum Event {
     Scanned(Vec<u16>),
 }
 
+/// Um ajuste deste computador.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setting {
+    /// Usar o DNS do BuscaLogo.
+    Dns(bool),
+    /// Instalar o certificado do BuscaLogo.
+    Trust,
+    /// Iniciar o Agent com o computador.
+    Autostart(bool),
+}
+
+/// O Agent aceitou o ajuste.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Done,
+    /// Aceitou, mas a situação não é a pedida.
+    Partial,
+    /// Certificado: o computador aceitou, mas não todos os navegadores.
+    SystemOnly,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateStep {
+    /// Porcentagem.
+    Downloading(u8),
+    Installing,
+    Restarting,
+    /// O texto já está pronto para a tela.
+    Finished(Result<String, String>),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountChange {
     Created,
@@ -72,12 +113,14 @@ pub struct Service {
     client: Arc<Client>,
     tx: Sender<Event>,
     wake: Arc<dyn Fn() + Send + Sync>,
+    /// Quanto esperar o Agent voltar depois de uma atualização.
+    pub patience: Duration,
 }
 
 impl Service {
     /// `wake` é chamado depois de cada evento.
     pub fn new(client: Client, tx: Sender<Event>, wake: impl Fn() + Send + Sync + 'static) -> Self {
-        Self { client: Arc::new(client), tx, wake: Arc::new(wake) }
+        Self { client: Arc::new(client), tx, wake: Arc::new(wake), patience: PATIENCE }
     }
 
     /// Endereço do Agent, que também serve o painel completo.
@@ -86,7 +129,7 @@ impl Service {
     }
 
     fn background(&self, name: &str, work: impl FnOnce(&Client) -> Event + Send + 'static) {
-        let Self { client, tx, wake } = self.clone();
+        let Self { client, tx, wake, .. } = self.clone();
         let run = move || {
             let _ = tx.send(work(&client));
             wake();
@@ -107,6 +150,35 @@ impl Service {
 
     pub fn certificate(&self) {
         self.background("certificado", |c| Event::Certificate(c.certificate()));
+    }
+
+    pub fn set(&self, setting: Setting) {
+        self.background("ajuste", move |c| {
+            let outcome = |done| if done { Outcome::Done } else { Outcome::Partial };
+            let result = match setting {
+                Setting::Dns(on) => c.set_dns(on).map(outcome),
+                Setting::Trust => c.install_trust().map(|(system, browsers)| match (system, browsers) {
+                    (true, true) => Outcome::Done,
+                    (true, false) => Outcome::SystemOnly,
+                    _ => Outcome::Partial,
+                }),
+                Setting::Autostart(on) => c.set_autostart(on).map(outcome),
+            };
+            Event::Set { setting, result }
+        });
+    }
+
+    /// Baixa e instala a versão nova, e espera o Agent voltar. `current` é a
+    /// versão que está rodando.
+    pub fn install_update(&self, current: String) {
+        let Self { tx, wake, patience, .. } = self.clone();
+        self.background("atualizacao", move |c| {
+            let tell = |step| {
+                let _ = tx.send(Event::Update(step));
+                wake();
+            };
+            Event::Update(UpdateStep::Finished(install_update(c, &current, patience, tell)))
+        });
     }
 
     pub fn lookup(&self, name: String) {
@@ -168,6 +240,12 @@ impl Service {
     }
 
     /// Confere quais destinos têm um programa respondendo.
+    ///
+    /// Esta conexão sai da própria janela, e não do Agent: abre uma conexão TCP
+    /// com cada programa e a fecha sem enviar nada. O Agent só faz essa
+    /// conferência para o site registro.bl (`/api/site/proxy/testar`, que exige
+    /// a origem dele), e o painel HTML não a faz. Sem ela, um programa fechado
+    /// apareceria "No ar".
     pub fn probe(&self, targets: Vec<String>) {
         self.background("programas", move |_| Event::Probed(probe(&targets)));
     }
@@ -188,6 +266,59 @@ fn overview(c: &Client) -> Result<Overview, ApiError> {
     Ok(Overview { status, mesh: c.mesh().ok(), account: c.account().ok(), update: c.update().ok() })
 }
 
+fn install_update(
+    c: &Client,
+    current: &str,
+    patience: Duration,
+    tell: impl Fn(UpdateStep),
+) -> Result<String, String> {
+    const PAUSE: Duration = Duration::from_millis(500);
+    let text = |e: ApiError| e.to_string();
+    if c.update().map_err(text)?.state != "ready" {
+        tell(UpdateStep::Downloading(0));
+        // A resposta só vem no fim; o andamento vem de outra consulta.
+        std::thread::scope(|s| {
+            let download = s.spawn(|| c.download_update());
+            while !download.is_finished() {
+                std::thread::sleep(PAUSE.min(patience / 10));
+                if let Some(u) = c.update().ok().filter(|u| u.state == "downloading") {
+                    tell(UpdateStep::Downloading(u.progress.min(100)));
+                }
+            }
+            download.join().unwrap_or(Err(ApiError::Unexpected))
+        })
+        .map_err(|e| match e {
+            ApiError::Offline | ApiError::Timeout => {
+                "O download foi interrompido. Nada foi instalado; tente de novo.".to_owned()
+            }
+            e => e.to_string(),
+        })?;
+    }
+    tell(UpdateStep::Installing);
+    match c.install_update() {
+        // O Agent pode reiniciar antes de responder: quem diz se deu certo é a
+        // versão que voltar.
+        Ok(_) | Err(ApiError::Offline | ApiError::Timeout | ApiError::Unexpected) => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    tell(UpdateStep::Restarting);
+    let started = Instant::now();
+    let mut answered = false;
+    while started.elapsed() < patience {
+        std::thread::sleep(PAUSE.min(patience / 10));
+        let version = c.status().map(|s| s.version);
+        answered = version.is_ok();
+        if let Some(version) = version.ok().filter(|v| v != current) {
+            return Ok(format!("Pronto. O BuscaLogo Agent foi atualizado para a versão {version}."));
+        }
+    }
+    Err(if answered {
+        format!("O Agent continua na versão {current}. Tente de novo ou reinicie o computador.")
+    } else {
+        "O Agent ainda não voltou. Espere mais um pouco; se ele não voltar, reinicie o computador.".to_owned()
+    })
+}
+
 fn portfolio(c: &Client) -> Result<Portfolio, ApiError> {
     let status = c.status()?;
     let account = c.account()?;
@@ -203,6 +334,7 @@ fn portfolio(c: &Client) -> Result<Portfolio, ApiError> {
         sites: c.sites()?,
         // Sem estes dois a lista continua útil.
         certificate: c.certificate().unwrap_or_default(),
+        https: status.https(),
         address: c.mesh().map(|m| m.own.address).unwrap_or_default(),
         settings: status.config,
         account,

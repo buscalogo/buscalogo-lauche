@@ -16,14 +16,19 @@ use ureq::http::{Response, Uri};
 use zeroize::Zeroizing;
 
 use models::{
-    Account, AccountReply, Availability, Certificate, DomainRecord, KeyState, LookupReply, Mesh, MeshReply,
-    RegisterReply, RegistryList, SiteEntry, SiteList, Status, Update,
+    Account, AccountReply, AutostartReply, Availability, Certificate, DnsReply, DomainRecord, KeyState,
+    LookupReply, Mesh, MeshReply, RegisterReply, RegistryList, SiteEntry, SiteList, Status, TrustReply,
+    Update,
 };
 
 /// Consultas respondidas pelo próprio computador.
 const QUICK: Duration = Duration::from_secs(10);
 /// Pedidos que passam pelo registro de domínios, na rede.
 const SLOW: Duration = Duration::from_secs(60);
+/// Pedidos que esperam a senha de administrador, às vezes mais de uma vez.
+const PASSWORD: Duration = Duration::from_secs(300);
+/// O Agent desiste de baixar em quinze minutos.
+const DOWNLOAD: Duration = Duration::from_secs(16 * 60);
 /// Maior resposta aceita: a lista de domínios cresce com a rede.
 const MAX_BODY: u64 = 32 * 1024 * 1024;
 /// Cookie da sessão da conta.
@@ -99,7 +104,7 @@ type Result<T> = std::result::Result<T, ApiError>;
 /// Traduz a explicação do Agent. O que tiver cara de mensagem técnica vira
 /// uma frase genérica; o original vai para o terminal.
 fn explain(code: u16, raw: &str) -> ApiError {
-    const KNOWN: [(&str, &str); 16] = [
+    const KNOWN: &[(&str, &str)] = &[
         ("usuário ou senha inválidos", "O usuário ou a senha não conferem."),
         ("username já está em uso", "Esse nome de usuário já existe neste computador."),
         ("backup inválido", "Esse arquivo não é uma cópia de segurança do BuscaLogo Agent."),
@@ -117,11 +122,54 @@ fn explain(code: u16, raw: &str) -> ApiError {
         ("domínio inválido", "Use só letras sem acento, números e hífen."),
         ("não registrado", "Esse domínio não está registrado."),
         ("sem autorização do emissor", "O registro de domínios não autorizou esse nome."),
+        ("exit status 126", "A senha de administrador não foi confirmada, e a mudança não foi concluída."),
+        (
+            "exit status 127",
+            "Este computador não conseguiu pedir a senha de administrador. Abra o BuscaLogo Agent pelo menu de programas e tente de novo.",
+        ),
+        ("signal: killed", "O tempo para confirmar a senha de administrador acabou. Tente de novo."),
+        ("setcap indisponível", "Este sistema não permite ativar os sites .bl e .lo por aqui."),
+        ("como Administrador", "Para isso, o BuscaLogo Agent precisa estar aberto como Administrador."),
+        (
+            ":53 ocupada",
+            "Outro programa deste computador já cuida dos endereços da internet. Feche-o e tente de novo.",
+        ),
+        (
+            "rootCA.pem indisponível",
+            "O Agent ainda não tem o certificado para instalar. Espere ele entrar na rede e tente de novo.",
+        ),
+        ("atualizações desabilitadas", "As atualizações estão desligadas nas configurações do Agent."),
+        ("atualizações não disponíveis", "Este programa não se atualiza por aqui."),
+        (
+            "nenhuma atualização disponível",
+            "A versão nova não está mais disponível. Espere a próxima verificação.",
+        ),
+        ("atualização automática só", "Nesta instalação, a versão nova é baixada e instalada à mão."),
+        ("sha256", "O arquivo baixado está incompleto ou foi alterado, e não foi instalado. Tente de novo."),
         ("conta indisponível", "As contas não estão disponíveis neste programa."),
         ("registry desabilitado", "O registro de domínios está desligado neste computador."),
     ];
-    const TECHNICAL: [&str; 14] =
-        ["{", "}", "<", "://", "/", "dial", "tcp", "json", "JSON", "EOF", "want ", "panic", "context", "\n"];
+    const TECHNICAL: &[&str] = &[
+        "{",
+        "}",
+        "<",
+        "://",
+        "/",
+        "dial",
+        "tcp",
+        "json",
+        "JSON",
+        "EOF",
+        "want ",
+        "panic",
+        "context",
+        "\n",
+        "exit status",
+        "systemd",
+        "sistema:",
+        "autostart:",
+        "HTTP ",
+    ];
     let raw = raw.trim();
     if raw.contains("nonce inválido") {
         return ApiError::Changed;
@@ -131,7 +179,7 @@ fn explain(code: u16, raw: &str) -> ApiError {
         return ApiError::KeyLost(KeyState::Foreign);
     }
     // Antes do 401, que também é a resposta a uma senha errada.
-    if let Some((_, text)) = KNOWN.iter().find(|(part, _)| raw.contains(part)) {
+    if let Some((_, text)) = KNOWN.iter().find(|(part, _)| raw.contains(*part)) {
         return ApiError::Refused((*text).to_owned());
     }
     if code == 401 || raw.contains("faça login") {
@@ -444,6 +492,48 @@ impl Client {
     pub fn save_proxy(&self, host: &str, target: &str, enabled: bool) -> Result<()> {
         let body = json!({ "host": host, "type": "proxy", "upstream": target, "enabled": enabled });
         self.post::<Value>("/api/sites", &body, None, SLOW).map(drop)
+    }
+
+    // ------------------------------------------------------------- ajustes
+
+    /// Um pedido sem dados, como os botões do painel HTML fazem.
+    fn act<T: DeserializeOwned>(&self, path: &str, timeout: Duration) -> Result<T> {
+        // Com a API aberta para a rede, o Agent exige a sessão.
+        let session = self.identity().ok().and_then(|i| i.session);
+        self.post(path, &json!({}), session.as_ref(), timeout)
+    }
+
+    /// Faz o computador usar, ou deixar de usar, o DNS do BuscaLogo. Devolve se
+    /// ele ficou como pedido.
+    pub fn set_dns(&self, on: bool) -> Result<bool> {
+        let path = if on { "/api/dns/enable-system" } else { "/api/dns/disable-system" };
+        let reply: DnsReply = self.act(path, PASSWORD)?;
+        Ok(reply.system.uses_buscalogo_dns == on)
+    }
+
+    /// Instala o certificado do BuscaLogo. Devolve se o sistema e se todos os
+    /// navegadores encontrados o aceitaram.
+    pub fn install_trust(&self) -> Result<(bool, bool)> {
+        let reply: TrustReply = self.act("/api/ca/install-trust", PASSWORD)?;
+        let system = reply.system_trust_installed && reply.system_warning.is_empty();
+        Ok((system, reply.browsers_warning.is_empty()))
+    }
+
+    pub fn set_autostart(&self, on: bool) -> Result<bool> {
+        let path = if on { "/api/autostart/enable" } else { "/api/autostart/disable" };
+        Ok(self.act::<AutostartReply>(path, QUICK)?.enabled == on)
+    }
+
+    /// Baixa a versão nova. Só responde no fim; o andamento está em
+    /// [`Client::update`].
+    pub fn download_update(&self) -> Result<Update> {
+        self.act("/api/update/download", DOWNLOAD)
+    }
+
+    /// Instala o que foi baixado. Depois o Agent reinicia, às vezes antes de
+    /// responder.
+    pub fn install_update(&self) -> Result<Update> {
+        self.act("/api/update/install", PASSWORD)
     }
 
     pub fn remove_site(&self, host: &str) -> Result<()> {

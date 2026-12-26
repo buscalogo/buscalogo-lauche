@@ -5,9 +5,11 @@
 //! destruída, com a memória de vídeo, e o app continua com pouca memória.
 
 mod account;
+mod certificates;
 mod domains;
 mod editor;
 mod home;
+mod settings;
 mod sidebar;
 mod situation;
 mod theme;
@@ -26,9 +28,11 @@ use crate::api::ApiError;
 use crate::config::{Appearance, Config, Store, WindowState};
 use crate::desktop::{Desktop, TrayEvent, icon};
 use crate::identity::{APP_ID, APP_NAME};
-use crate::service::{Event, Overview, Service};
+use crate::service::{Event, Overview, Service, UpdateStep};
 use account::AccountView;
+use certificates::Certificates;
 use domains::DomainsView;
+use settings::SettingsView;
 use sidebar::Clicked;
 use situation::SituationView;
 
@@ -43,6 +47,7 @@ pub enum Section {
     Domains,
     Account,
     Situation,
+    Settings,
 }
 
 /// O que o app precisa para existir.
@@ -71,6 +76,8 @@ pub struct App {
     domains: DomainsView,
     account: AccountView,
     situation: SituationView,
+    settings: SettingsView,
+    certificates: Certificates,
     /// A consulta em andamento é de antes de a conta mudar.
     stale: bool,
     mascot: Option<TextureHandle>,
@@ -102,6 +109,8 @@ impl App {
             domains: DomainsView::default(),
             account: AccountView::default(),
             situation: SituationView::default(),
+            settings: SettingsView::default(),
+            certificates: Certificates::default(),
             stale: false,
             mascot: None,
             quit: false,
@@ -140,7 +149,7 @@ impl App {
             Event::ShowWindow => self.show = true,
             Event::Overview(result) => self.answered(result),
             Event::Portfolio(result) => self.domains.received(result, &self.service),
-            Event::Certificate(result) => self.situation.received(result),
+            Event::Certificate(result) => self.certificates.received(result),
             Event::Looked { name, result } => self.domains.looked(&name, result),
             Event::Registered { name, result } => self.domains.registered(&name, result, &self.service),
             Event::Account { change, result } => {
@@ -149,15 +158,30 @@ impl App {
                     o.account = Some(account);
                     self.domains.forget();
                 }
-                // Confere com o Agent, sem aceitar a resposta de antes.
-                self.stale = self.asking;
-                self.asked = None;
+                self.recheck();
+            }
+            Event::Set { setting, result } => {
+                self.settings.changed(setting, result);
+                self.certificates.refresh();
+                self.recheck();
+            }
+            Event::Update(step) => {
+                if matches!(step, UpdateStep::Finished(_)) {
+                    self.recheck();
+                }
+                self.settings.update_step(step);
             }
             Event::BackupChosen(chosen) => self.account.backup_chosen(chosen),
             Event::Saved(result) => self.domains.saved(result, &self.service),
             Event::Probed(result) => self.domains.probed(result, &self.service),
             Event::Scanned(ports) => self.domains.scanned(ports),
         }
+    }
+
+    /// Confere com o Agent, sem aceitar a resposta de antes.
+    fn recheck(&mut self) {
+        self.stale = self.asking;
+        self.asked = None;
     }
 
     fn answered(&mut self, result: Result<Box<Overview>, ApiError>) {
@@ -173,11 +197,14 @@ impl App {
                 if self.section == Section::Domains && (back || changed) {
                     self.domains.reload(&self.service);
                 }
+                self.domains.set_https(o.status.https());
                 self.desktop.set_status(home::summary(&o).title);
                 self.overview = Some(*o);
             }
             Err(e) => {
-                self.desktop.set_status(if e == ApiError::Offline {
+                self.desktop.set_status(if self.settings.restarting() {
+                    "Atualizando o Agent"
+                } else if e == ApiError::Offline {
                     "O Agent não está em execução"
                 } else {
                     "O Agent não respondeu"
@@ -221,13 +248,15 @@ impl App {
     fn go(&mut self, section: Section, ctx: &egui::Context) {
         if section != self.section {
             self.account.forget(Some(ctx));
+            self.settings.leave();
         }
         self.section = section;
         if section == Section::Domains {
             self.domains.reload(&self.service);
         }
-        if section == Section::Situation {
+        if matches!(section, Section::Situation | Section::Settings) {
             self.situation.enter();
+            self.certificates.refresh();
         }
     }
 
@@ -242,6 +271,7 @@ impl App {
             (Key::Num2, Section::Domains),
             (Key::Num3, Section::Account),
             (Key::Num4, Section::Situation),
+            (Key::Num5, Section::Settings),
         ];
         let shortcut = shortcuts.into_iter().find(|(key, _)| pressed(*key)).map(|(_, section)| section);
         let mut next = None;
@@ -261,6 +291,7 @@ impl App {
         let frame = Frame::new().fill(colors.background).corner_radius(right);
         let mut panel = false;
         egui::CentralPanel::default().frame(frame).show(ui, |ui| match (&self.down, &self.overview) {
+            (Some(_), _) if self.settings.restarting() => settings::restarting_page(ui),
             (Some(e), _) => {
                 if unavailable(ui, e, &picture, self.asking) {
                     self.ask();
@@ -272,6 +303,7 @@ impl App {
                 let out = home::show(ui, o, &picture, tray, &mut self.config);
                 panel |= out.open_panel;
                 next = out.open_account.then_some(Section::Account);
+                next = next.or(out.open_settings.then_some(Section::Settings));
                 if out.save_config {
                     theme::apply(ui.ctx(), self.config.appearance);
                     self.store.save(&self.config);
@@ -285,7 +317,12 @@ impl App {
                 }
             }
             (None, Some(o)) if self.section == Section::Situation => {
-                panel |= self.situation.show(ui, o, &self.service);
+                let leave = self.situation.show(ui, o, &mut self.certificates, &self.service);
+                panel |= leave.panel;
+                next = leave.settings.then_some(Section::Settings);
+            }
+            (None, Some(o)) if self.section == Section::Settings => {
+                panel |= self.settings.show(ui, o, &mut self.certificates, &self.service);
             }
             (None, Some(o)) => {
                 let key = o.account.as_ref().map(|a| a.key).unwrap_or_default();

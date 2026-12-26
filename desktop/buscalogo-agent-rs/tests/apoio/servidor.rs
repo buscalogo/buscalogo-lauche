@@ -6,7 +6,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -37,6 +37,26 @@ pub struct Estado {
     pub chave: Option<&'static str>,
     pub cliente_leve: bool,
     pub atualizacao: bool,
+    pub versao: &'static str,
+    /// Esta instalação se atualiza sozinha?
+    pub instalavel: bool,
+    /// "idle", "downloading", "ready"…
+    pub andamento: &'static str,
+    pub baixado: u8,
+    /// Depois de instalar, some por este tempo e volta na versão nova. `None`
+    /// imita o Agent que instala mas não reinicia.
+    pub reinicio: Option<Duration>,
+    /// Até quando ninguém atende.
+    pub fora_ate: Option<Instant>,
+    /// Derruba a conexão desta rota depois de fazer o que foi pedido.
+    pub cai_em: Option<&'static str>,
+    pub iniciar_sozinho: bool,
+    pub https: bool,
+    pub porta_https: u16,
+    /// Pastas em que o certificado foi encontrado.
+    pub navegadores: Vec<&'static str>,
+    /// Aviso do Agent ao instalar o certificado nos navegadores.
+    pub aviso_navegadores: &'static str,
     /// Responde este erro (código e corpo) às rotas que começam com o texto.
     pub falhas: Vec<(&'static str, u16, String)>,
     /// Demora antes de cada resposta.
@@ -80,6 +100,18 @@ impl Servidor {
             chave: Some("ok"),
             cliente_leve: false,
             atualizacao: false,
+            versao: "0.1.30",
+            instalavel: true,
+            andamento: "idle",
+            baixado: 0,
+            reinicio: Some(Duration::from_millis(500)),
+            fora_ate: None,
+            cai_em: None,
+            iniciar_sozinho: false,
+            https: true,
+            porta_https: 443,
+            navegadores: vec!["/home/ana/.pki/nssdb", "/home/ana/.mozilla/firefox/abc.default"],
+            aviso_navegadores: "",
             falhas: Vec::new(),
             demora: Duration::ZERO,
             dominios: vec![alheio],
@@ -134,7 +166,13 @@ fn atender(conexao: TcpStream, estado: &Mutex<Estado>) -> Option<()> {
 
     let demora = estado.lock().unwrap_or_else(PoisonError::into_inner).demora;
     std::thread::sleep(demora);
+    if pedido.caminho == "/api/update/download" {
+        baixar(estado);
+    }
     let mut estado = estado.lock().unwrap_or_else(PoisonError::into_inner);
+    if estado.fora_ate.is_some_and(|t| Instant::now() < t) {
+        return None;
+    }
     estado.pedidos.push(pedido.clone());
     let falha = estado.falhas.iter().find(|(rota, ..)| pedido.caminho.starts_with(rota)).cloned();
     let (codigo, resposta) = match falha {
@@ -144,6 +182,9 @@ fn atender(conexao: TcpStream, estado: &Mutex<Estado>) -> Option<()> {
             (codigo, valor.to_string())
         }
     };
+    if estado.cai_em.is_some_and(|rota| pedido.caminho == rota) {
+        return None;
+    }
     let sessao = if pedido.caminho == "/api/account/me" && estado.conta && !estado.cliente_leve {
         format!("Set-Cookie: bl_account_session={SESSAO}; Path=/; HttpOnly\r\n")
     } else {
@@ -157,6 +198,30 @@ fn atender(conexao: TcpStream, estado: &Mutex<Estado>) -> Option<()> {
         resposta.len()
     )
     .ok()
+}
+
+/// Baixa aos poucos, com o Agent respondendo às outras consultas.
+fn baixar(estado: &Mutex<Estado>) {
+    for parte in 0..=4 {
+        {
+            let mut e = estado.lock().unwrap_or_else(PoisonError::into_inner);
+            if e.falhas.iter().any(|(rota, ..)| *rota == "/api/update/download") {
+                return;
+            }
+            (e.andamento, e.baixado) = ("downloading", parte * 25);
+        }
+        std::thread::sleep(Duration::from_millis(350));
+    }
+}
+
+fn atualizacao(e: &Estado) -> Value {
+    let agora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    json!({
+        "current": e.versao, "latest": if e.atualizacao { "0.1.31" } else { e.versao },
+        "available": e.atualizacao, "state": e.andamento, "progress": e.baixado,
+        "last_check": agora.as_millis() as u64 - 3_600_000, "can_install": e.instalavel,
+        "release_url": "https://github.com/exemplo/buscalogo/releases/tag/v0.1.31",
+    })
 }
 
 fn erro(codigo: u16, texto: &str) -> (u16, Value) {
@@ -204,10 +269,11 @@ fn responder(e: &mut Estado, p: &Pedido) -> (u16, Value) {
         ("GET", "/api/status") => (
             200,
             json!({
-                "node": { "name": "BuscaLogo Node" }, "version": "0.1.30",
+                "node": { "name": "BuscaLogo Node" }, "version": e.versao, "autostart": e.iniciar_sozinho,
+                "web": { "running": true, "tls_running": e.https, "tls_port": e.porta_https },
                 "profile": if e.cliente_leve { "dns" } else { "" },
                 "dns_mode": if e.dns { "system" } else { "local" },
-                "services": { "coredns": servico(e.dns), "yggdrasil": servico(true), "couchdb": servico(true) },
+                "services": { "coredns": servico(true), "yggdrasil": servico(true), "couchdb": servico(true) },
                 "system": { "platform": "linux", "uses_buscalogo_dns": e.dns },
                 "config": {
                     "api": { "listen": "127.0.0.1:9970" }, "web": { "port": 80, "tls": { "port": 443 } },
@@ -288,22 +354,51 @@ fn responder(e: &mut Estado, p: &Pedido) -> (u16, Value) {
             e.chave = e.chave.map(|_| "ok");
             (200, json!({ "ok": true, "me": conta(e) }))
         }
-        ("GET", "/api/update/status") => {
-            let agora =
-                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-            let ha_uma_hora = agora.as_millis() as u64 - 3_600_000;
-            let nova = if e.atualizacao { "0.1.31" } else { "0.1.30" };
+        ("GET", "/api/update/status") => (200, atualizacao(e)),
+        ("POST", "/api/update/download") => {
+            e.andamento = "ready";
+            (200, atualizacao(e))
+        }
+        ("POST", "/api/update/install") => {
+            if e.andamento != "ready" {
+                return erro(400, "nenhum pacote baixado");
+            }
+            e.andamento = "done";
+            let resposta = atualizacao(e);
+            if let Some(tempo) = e.reinicio {
+                e.fora_ate = Some(Instant::now() + tempo);
+                (e.versao, e.atualizacao, e.andamento) = ("0.1.31", false, "idle");
+            }
+            (200, resposta)
+        }
+        ("POST", "/api/dns/enable-system" | "/api/dns/disable-system") => {
+            e.dns = caminho.ends_with("enable-system");
+            let sistema = json!({ "platform": "linux", "uses_buscalogo_dns": e.dns });
             (
                 200,
-                json!({ "current": "0.1.30", "latest": nova, "available": e.atualizacao, "state": "idle", "last_check": ha_uma_hora }),
+                json!({ "ok": true, "dns_mode": if e.dns { "system" } else { "local" }, "system": sistema }),
             )
+        }
+        ("POST", "/api/ca/install-trust") => {
+            e.confianca = true;
+            let mut resposta =
+                json!({ "ok": true, "system_trust_installed": true, "browser_trust_installed": true });
+            if !e.aviso_navegadores.is_empty() {
+                resposta["browsers_warning"] = json!(e.aviso_navegadores);
+            }
+            (200, resposta)
+        }
+        ("POST", "/api/autostart/enable" | "/api/autostart/disable") => {
+            e.iniciar_sozinho = caminho.ends_with("enable");
+            (200, json!({ "ok": true, "enabled": e.iniciar_sozinho }))
         }
         ("GET", "/api/ca/status") => (
             200,
             json!({
                 "leaf_ca_signed": true, "leaf_dns": e.certificado, "leaf_not_after": e.validade,
-                "tls_running": true, "tls_port": 443, "role": "client",
+                "tls_running": e.https, "tls_port": e.porta_https, "role": "client",
                 "system_trust_installed": e.confianca, "browser_trust_installed": e.confianca,
+                "browser_profiles": if e.confianca { json!(e.navegadores) } else { Value::Null },
             }),
         ),
         ("GET", "/api/sites") => {

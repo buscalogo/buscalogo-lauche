@@ -8,7 +8,7 @@ use fastframe_ui::{Alert, Button, GroupBox, Input, Label, Link, Picker, Progress
 use super::editor::{Form, Output};
 use super::widgets::{Tone, column, hint, muted, open, page, rule, state};
 use crate::api::ApiError;
-use crate::api::models::{Availability, KeyState};
+use crate::api::models::{Availability, Https, KeyState};
 use crate::domains::{COMMON_PORTS, Choice, Domain, Health, Opens, Portfolio, valid_domain_label};
 use crate::service::Service;
 
@@ -104,6 +104,13 @@ impl DomainsView {
             self.current = Some(name);
         }
         self.portfolio = Some(portfolio);
+    }
+
+    /// O estado do HTTPS, mais recente que o da lista.
+    pub fn set_https(&mut self, https: Https) {
+        if let Some(p) = &mut self.portfolio {
+            p.https = https;
+        }
     }
 
     pub fn looked(&mut self, name: &str, result: Result<Availability, ApiError>) {
@@ -619,7 +626,12 @@ fn row(ui: &mut Ui, text: impl FnOnce(&mut Ui), health: Health, actions: impl Fn
 fn tone(health: Health) -> Tone {
     match health {
         Health::Up => Tone::Good,
-        Health::Astray | Health::Down | Health::Uncertified => Tone::Attention,
+        Health::Astray
+        | Health::NoHttps
+        | Health::PortTaken
+        | Health::Down
+        | Health::Uncertified
+        | Health::Plain => Tone::Attention,
         Health::Unused | Health::Remote | Health::Off | Health::Checking => Tone::Quiet,
     }
 }

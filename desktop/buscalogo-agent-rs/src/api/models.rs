@@ -22,6 +22,9 @@ pub struct Status {
     pub profile: String,
     pub services: Services,
     pub system: System,
+    /// O servidor dos sites publicados.
+    pub web: Option<WebServer>,
+    pub autostart: bool,
     pub config: Settings,
 }
 
@@ -46,7 +49,42 @@ impl ServiceState {
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
+pub struct WebServer {
+    pub tls_running: bool,
+    /// Em que porta o HTTPS ficou: com a dele ocupada, o Agent usa a 8443.
+    pub tls_port: u16,
+}
+
+/// O acesso aos sites deste computador com cadeado.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Https {
+    /// Funcionando, ou a versão do Agent não informa.
+    #[default]
+    Working,
+    Stopped,
+    /// Funciona em outra porta, porque a dos sites está ocupada.
+    Moved,
+    /// Desligado nas configurações.
+    Disabled,
+}
+
+impl Status {
+    pub fn https(&self) -> Https {
+        let (Some(web), wanted) = (&self.web, &self.config.web.tls) else { return Https::Working };
+        match web.tls_running {
+            true if [0, web.tls_port].contains(&wanted.port) || web.tls_port == 0 => Https::Working,
+            true => Https::Moved,
+            false if wanted.enabled == Some(false) || wanted.mode == "off" => Https::Disabled,
+            false => Https::Stopped,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct System {
+    /// "linux" ou "windows".
+    pub platform: String,
     pub uses_buscalogo_dns: bool,
 }
 
@@ -71,7 +109,15 @@ pub struct ApiSettings {
 #[serde(default)]
 pub struct WebSettings {
     pub port: u16,
-    pub tls: PortSetting,
+    pub tls: TlsSettings,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct TlsSettings {
+    pub port: u16,
+    pub enabled: Option<bool>,
+    pub mode: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -233,6 +279,18 @@ pub struct Update {
     pub state: String,
     /// Milissegundos desde 1970.
     pub last_check: i64,
+    /// Quanto já foi baixado, em porcentagem.
+    pub progress: u8,
+    /// Esta instalação consegue se atualizar sozinha?
+    pub can_install: bool,
+    pub release_url: String,
+}
+
+impl Update {
+    /// Já há uma verificação ou instalação em andamento.
+    pub fn working(&self) -> bool {
+        matches!(self.state.as_str(), "checking" | "downloading" | "installing")
+    }
 }
 
 /// O registro de um domínio, como a rede o conhece.
@@ -277,9 +335,57 @@ pub struct Certificate {
     /// O servidor com HTTPS está de pé?
     pub tls_running: Option<bool>,
     pub system_trust_installed: Option<bool>,
-    pub browser_trust_installed: Option<bool>,
-    /// O Agent não tem como examinar os navegadores.
-    pub user_trust_external: bool,
+    /// Onde o Agent encontrou o certificado.
+    pub browser_profiles: Browsers,
+}
+
+/// Os navegadores em que o certificado foi encontrado. O Agent manda as pastas,
+/// que têm o nome da pessoa no computador: só o tipo do navegador é guardado.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Browsers {
+    chrome: bool,
+    firefox: bool,
+}
+
+impl Browsers {
+    pub fn names(self) -> Vec<&'static str> {
+        let all = [(self.chrome, "Chrome e parecidos"), (self.firefox, "Firefox")];
+        all.into_iter().filter(|(found, _)| *found).map(|(_, name)| name).collect()
+    }
+}
+
+impl<'de> Deserialize<'de> for Browsers {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let folders: Vec<String> = nullable(d)?;
+        // Editores de código também aparecem na lista, e não contam.
+        Ok(Self {
+            chrome: folders.iter().any(|f| f.trim_end_matches('/').ends_with(".pki/nssdb")),
+            firefox: folders.iter().any(|f| f.contains("firefox")),
+        })
+    }
+}
+
+/// Resposta de ativar ou desativar o DNS.
+#[derive(Deserialize)]
+pub(super) struct DnsReply {
+    #[serde(default)]
+    pub system: System,
+}
+
+/// Resposta de instalar o certificado.
+#[derive(Deserialize)]
+#[serde(default)]
+#[derive(Default)]
+pub(super) struct TrustReply {
+    pub system_trust_installed: bool,
+    pub system_warning: String,
+    pub browsers_warning: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct AutostartReply {
+    #[serde(default)]
+    pub enabled: bool,
 }
 
 impl Certificate {

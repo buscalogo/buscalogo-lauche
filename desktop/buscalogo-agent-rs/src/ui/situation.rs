@@ -1,18 +1,16 @@
 //! Tela "Situação": a rede, os certificados dos sites e a versão, só para ver.
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use egui::Ui;
 use fastframe_ui::{Button, GroupBox, Label, TextRole};
 
+use super::certificates::{Certificates, trust};
+use super::settings::update_state;
 use super::widgets::{Tone, hint, muted, page, rule, state};
-use crate::api::ApiError;
-use crate::api::models::{Certificate, Mesh, SiteEntry, Update};
+use crate::api::models::{Certificate, Mesh, SiteEntry};
 use crate::service::{Overview, Service};
 
-/// O Agent examina os navegadores a cada consulta, o que leva quase meio
-/// segundo: ela só é feita com a tela aberta, e poucas vezes.
-const REFRESH: Duration = Duration::from_secs(60);
 /// O Agent renova sete dias antes; perto disso, algo não funcionou.
 const LATE: i64 = 5;
 /// Linhas de uma lista antes de resumir.
@@ -20,49 +18,45 @@ const LINES: usize = 12;
 
 #[derive(Default)]
 pub struct SituationView {
-    certificate: Option<Certificate>,
-    failed: bool,
-    asking: bool,
-    asked: Option<Instant>,
     copied: bool,
+}
+
+/// Para onde a pessoa pediu para ir.
+#[derive(Default)]
+pub struct Leave {
+    pub panel: bool,
+    pub settings: bool,
 }
 
 impl SituationView {
     /// Ao abrir a tela.
     pub fn enter(&mut self) {
-        self.asked = None;
         self.copied = false;
     }
 
-    pub fn received(&mut self, result: Result<Certificate, ApiError>) {
-        self.asking = false;
-        self.failed = result.is_err();
-        // Uma falha passageira não apaga o que já se sabia.
-        if let Ok(c) = result {
-            self.certificate = Some(c);
-        }
-    }
-
-    /// `true` se a pessoa pediu o painel completo.
-    pub fn show(&mut self, ui: &mut Ui, o: &Overview, service: &Service) -> bool {
-        if !self.asking && self.asked.is_none_or(|t| t.elapsed() >= REFRESH) {
-            self.asking = true;
-            self.asked = Some(Instant::now());
-            service.certificate();
-        }
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        o: &Overview,
+        certificates: &mut Certificates,
+        service: &Service,
+    ) -> Leave {
+        certificates.poll(service);
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
-        let mut panel = false;
+        let mut leave = Leave::default();
         page(ui, "situacao", |ui| {
             ui.add(Label::new("Situação").font(TextRole::LargeTitle));
-            muted(ui, "Só para acompanhar: nada muda por aqui.");
+            muted(ui, "Só para acompanhar. As mudanças são feitas em Ajustes.");
             ui.add_space(6.0);
             section(ui, "Rede BuscaLogo", |ui| self.network(ui, o));
             ui.add_space(8.0);
-            section(ui, "Certificados dos sites", |ui| panel |= self.certificates(ui, o, now));
+            section(ui, "Certificados dos sites", |ui| {
+                certificates_section(ui, o, certificates, now, &mut leave)
+            });
             ui.add_space(8.0);
-            section(ui, "Versão", |ui| panel |= version(ui, o, now));
+            section(ui, "Versão", |ui| leave.settings |= version(ui, o, now));
         });
-        panel
+        leave
     }
 
     fn network(&mut self, ui: &mut Ui, o: &Overview) {
@@ -110,62 +104,50 @@ impl SituationView {
             hint(ui, &format!("Sem resposta agora: {}.", plural(trying, "caminho", "caminhos")));
         }
     }
+}
 
-    fn certificates(&self, ui: &mut Ui, o: &Overview, now: i64) -> bool {
-        muted(ui, "O certificado faz o navegador mostrar o cadeado e abrir o site sem aviso.");
-        let Some(c) = &self.certificate else {
-            if self.failed {
-                state(ui, Tone::Quiet, "Não foi possível conferir. A tela tenta de novo sozinha.");
-            } else {
-                state(ui, Tone::Quiet, "Conferindo…");
-            }
-            return false;
-        };
-        let mut panel = false;
-        let sites: Vec<&SiteEntry> = o.status.config.sites.iter().filter(|s| s.enabled).collect();
-        if sites.is_empty() {
-            state(ui, Tone::Quiet, "Nenhum site ligado neste computador");
+fn certificates_section(ui: &mut Ui, o: &Overview, all: &Certificates, now: i64, leave: &mut Leave) {
+    muted(ui, "O certificado faz o navegador mostrar o cadeado e abrir o site sem aviso.");
+    let Some(c) = &all.known else {
+        if all.failed {
+            state(ui, Tone::Quiet, "Não foi possível conferir. A tela tenta de novo sozinha.");
         } else {
-            let (tone, text) = validity(c, now);
-            state(ui, tone, &text);
-            if tone == Tone::Good {
-                hint(ui, "O Agent renova sozinho, sete dias antes de vencer.");
+            state(ui, Tone::Quiet, "Conferindo…");
+        }
+        return;
+    };
+    let sites: Vec<&SiteEntry> = o.status.config.sites.iter().filter(|s| s.enabled).collect();
+    if sites.is_empty() {
+        state(ui, Tone::Quiet, "Nenhum site ligado neste computador");
+    } else {
+        let (tone, text) = validity(c, now);
+        state(ui, tone, &text);
+        if tone == Tone::Good {
+            hint(ui, "O Agent renova sozinho, sete dias antes de vencer.");
+        } else {
+            leave.panel |= ui.add(Button::new("Ver no painel completo")).clicked();
+        }
+        // Vencido ou parado, o problema é de todos: a lista só confundiria.
+        let sites = if tone == Tone::Bad { Vec::new() } else { sites };
+        for site in sites.iter().take(LINES) {
+            rule(ui);
+            ui.add(Label::new(site.host.as_str()));
+            if c.covers(&site.host) {
+                state(ui, Tone::Good, "Tem certificado");
             } else {
-                panel |= ui.add(Button::new("Ver no painel completo")).clicked();
+                state(ui, Tone::Attention, "Sem certificado: o navegador vai avisar");
             }
-            // Vencido ou parado, o problema é de todos: a lista só confundiria.
-            let sites = if tone == Tone::Bad { Vec::new() } else { sites };
-            for site in sites.iter().take(LINES) {
-                rule(ui);
-                ui.add(Label::new(site.host.as_str()));
-                if c.covers(&site.host) {
-                    state(ui, Tone::Good, "Tem certificado");
-                } else {
-                    state(ui, Tone::Attention, "Sem certificado: o navegador vai avisar");
-                }
-            }
-            more(ui, sites.len());
         }
+        more(ui, sites.len());
+    }
+    // Versões que não informam ficam sem esta parte.
+    if let Some((tone, text, detail)) = trust(c) {
         rule(ui);
-        // Versões que não informam ficam sem esta parte.
-        match (c.system_trust_installed, c.browser_trust_installed) {
-            (Some(false), _) => {
-                state(ui, Tone::Attention, "Este computador ainda não confia nos certificados do BuscaLogo");
-                hint(
-                    ui,
-                    "Os sites .bl e .lo abrem com aviso. A instalação é feita em Sites, no painel completo.",
-                );
-                panel |= ui.add(Button::primary("Resolver no painel completo")).clicked();
-            }
-            // Como serviço, o Agent não enxerga os navegadores de cada pessoa.
-            (Some(true), Some(false)) if !c.user_trust_external => {
-                state(ui, Tone::Attention, "Alguns navegadores podem mostrar aviso");
-                hint(ui, "Se acontecer, instale o certificado em Sites, no painel completo.");
-            }
-            (Some(true), _) => state(ui, Tone::Good, "Este computador confia nos certificados do BuscaLogo"),
-            (None, _) => {}
+        state(ui, tone, text);
+        hint(ui, &detail);
+        if tone != Tone::Good {
+            leave.settings |= ui.add(Button::new("Resolver em Ajustes")).clicked();
         }
-        panel
     }
 }
 
@@ -189,7 +171,7 @@ fn version(ui: &mut Ui, o: &Overview, now: i64) -> bool {
         state(ui, Tone::Quiet, "Não foi possível verificar atualizações");
         return false;
     };
-    let (tone, text) = update(u);
+    let (tone, text) = update_state(u);
     state(ui, tone, &text);
     if u.last_check > 0 {
         hint(ui, &format!("Última verificação há {}.", duration(now - u.last_check / 1000)));
@@ -197,19 +179,7 @@ fn version(ui: &mut Ui, o: &Overview, now: i64) -> bool {
     if !u.available {
         return false;
     }
-    hint(ui, "A instalação é feita pelo painel completo e leva poucos minutos.");
-    ui.add(Button::primary("Atualizar no painel completo")).clicked()
-}
-
-fn update(u: &Update) -> (Tone, String) {
-    match u.state.as_str() {
-        "checking" => (Tone::Quiet, "Procurando uma versão nova…".into()),
-        "downloading" => (Tone::Quiet, format!("Baixando a versão {}…", u.latest)),
-        "installing" => (Tone::Quiet, format!("Instalando a versão {}…", u.latest)),
-        _ if u.available => (Tone::Attention, format!("A versão {} está disponível", u.latest)),
-        "error" => (Tone::Attention, "A última verificação de atualizações falhou".into()),
-        _ => (Tone::Good, "Você está na versão mais recente".into()),
-    }
+    ui.add(Button::primary("Instalar em Ajustes")).clicked()
 }
 
 /// Um vizinho, com todos os caminhos até ele.

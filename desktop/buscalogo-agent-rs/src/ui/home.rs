@@ -68,7 +68,7 @@ pub fn summary(o: &Overview) -> Summary {
         _ if !o.status.system.uses_buscalogo_dns => new(
             Tone::Attention,
             "Falta um ajuste",
-            "Este computador ainda não usa o DNS do BuscaLogo. Ative em DNS, no painel completo.",
+            "Este computador ainda não usa o DNS do BuscaLogo. Ative em Ajustes.",
         ),
         Network::Unknown => new(
             Tone::Attention,
@@ -152,6 +152,7 @@ fn facts(o: &Overview, config: &Config) -> [Fact; 4] {
 pub struct Output {
     pub open_panel: bool,
     pub open_account: bool,
+    pub open_settings: bool,
     pub save_config: bool,
 }
 
@@ -174,10 +175,10 @@ pub fn show(ui: &mut Ui, o: &Overview, picture: &TextureHandle, tray: bool, conf
         ui.add_space(10.0);
 
         if let Some(u) = o.update.as_ref().filter(|u| u.available) {
-            Alert::warning("A atualização é feita pelo painel completo e leva poucos minutos.")
+            Alert::warning("A atualização leva poucos minutos.")
                 .title(format!("Nova versão {} disponível", u.latest))
                 .show_with_actions(ui, |ui| {
-                    out.open_panel |= ui.add(Button::primary("Atualizar no painel completo")).clicked();
+                    out.open_settings |= ui.add(Button::primary("Ver a atualização")).clicked();
                 });
             ui.add_space(6.0);
         }
@@ -202,7 +203,11 @@ pub fn show(ui: &mut Ui, o: &Overview, picture: &TextureHandle, tray: bool, conf
         }
         if summary.tone != Tone::Good {
             ui.add_space(4.0);
-            out.open_panel |= ui.add(Button::primary("Abrir o painel completo")).clicked();
+            if o.status.services.coredns.running() && !o.status.system.uses_buscalogo_dns {
+                out.open_settings |= ui.add(Button::primary("Ir para Ajustes")).clicked();
+            } else {
+                out.open_panel |= ui.add(Button::primary("Abrir o painel completo")).clicked();
+            }
         }
 
         ui.add_space(14.0);

@@ -23,7 +23,8 @@ struct Tela(Harness<'static, App>);
 impl Tela {
     fn nova(url: &str) -> Self {
         let (tx, events) = channel();
-        let service = Service::new(Client::new(url.to_owned()), tx, || {});
+        let mut service = Service::new(Client::new(url.to_owned()), tx, || {});
+        service.patience = Duration::from_secs(3);
         let store = Store::at(None);
         let app = App::new(Parts {
             store,
@@ -424,6 +425,10 @@ fn senha_no_destino_nao_aparece_nem_e_copiada() {
         t.0.get_all_by_role_and_label(egui::accesskit::Role::Button, "Mudar").next().unwrap().click();
         t.0.step();
         t.espera("O programa atual usa uma senha");
+        // As portas que respondem neste computador aparecem logo depois, e
+        // empurram o botão.
+        std::thread::sleep(Duration::from_millis(500));
+        t.0.step();
         t.clica("Salvar");
         t.espera("Escreva a porta do programa");
         let tela = format!("{:?}", t.0.root());
@@ -504,19 +509,19 @@ fn situacao_mostra_rede_certificados_e_versao() {
         "Sem resposta agora: 1 caminho.",
         "Tem certificado",
         "Sem certificado: o navegador vai avisar",
-        "Este computador confia",
+        "O computador e pelo menos um navegador confiam",
+        "Chrome e parecidos; Firefox. Outro navegador pode mostrar aviso.",
         "A versão 0.1.31 está disponível",
         "Última verificação há 1 hora.",
     ] {
         assert!(t.tem(texto), "{texto}");
     }
     assert!(!t.tem("parado.bl"));
+    assert_eq!(certificado(&s), 1);
     t.clica("Copiar");
     t.espera("Copiado");
-    t.0.get_by_role_and_label(egui::accesskit::Role::Button, "Atualizar no painel completo").click();
-    t.0.step();
-    assert_eq!(t.navegador(), Some(format!("{}/", s.url)));
-    assert_eq!(certificado(&s), 1);
+    t.clica("Instalar em Ajustes");
+    t.espera("Abrir sites .bl e .lo neste computador");
     assert!(s.mudancas().is_empty());
 }
 
@@ -550,4 +555,217 @@ fn situacao_avisa_o_que_falta() {
         t.espera(texto);
         assert!(!t.tem("confia nos certificados"));
     }
+}
+
+fn ajustes(s: &Servidor) -> Tela {
+    let mut t = Tela::nova(&s.url);
+    t.clica("Ajustes");
+    t.espera("Certificado nos navegadores");
+    while t.tem("Conferindo…") {
+        std::thread::sleep(Duration::from_millis(10));
+        t.0.step();
+    }
+    t
+}
+
+fn caminhos(s: &Servidor) -> Vec<String> {
+    s.mudancas().into_iter().map(|p| p.caminho).collect()
+}
+
+#[test]
+fn ativa_e_desativa_os_enderecos_da_rede() {
+    let s = Servidor::novo();
+    s.estado().dns = false;
+    let mut t = Tela::nova(&s.url);
+    t.clica("Ir para Ajustes");
+    t.espera("Desativado: os sites .bl e .lo não abrem aqui");
+    assert!(t.tem("pode pedir a senha de administrador"));
+    t.clica("Ativar");
+    t.espera("Pronto. Se um site .bl ou .lo já estava aberto");
+    t.espera("Ativado: o navegador encontra");
+
+    t.clica("Desativar");
+    t.espera("deixam de abrir neste computador");
+    t.clica("Cancelar");
+    assert_eq!(caminhos(&s), ["/api/dns/enable-system"], "só com a confirmação");
+    t.clica("Desativar");
+    t.clica("Desativar agora");
+    t.espera("Os sites .bl e .lo não abrem mais");
+    t.espera("Desativado:");
+    assert_eq!(caminhos(&s), ["/api/dns/enable-system", "/api/dns/disable-system"]);
+}
+
+#[test]
+fn ajuste_recusado_explica_o_motivo() {
+    let s = Servidor::novo();
+    s.estado().dns = false;
+    let mut t = ajustes(&s);
+    for (codigo, erro, texto) in [
+        (
+            500,
+            "ativar DNS sistema: setcap: exit status 126 ()",
+            "A senha de administrador não foi confirmada",
+        ),
+        (500, "ativar DNS sistema: porta 127.0.0.1:53 ocupada", "Outro programa deste computador já cuida"),
+        (500, "ativar DNS sistema: drop-in systemd-resolved: falhou", "não conseguiu concluir"),
+    ] {
+        s.estado().falhas = vec![("/api/dns/", codigo, json!({ "error": erro }).to_string())];
+        t.clica("Ativar");
+        t.espera(texto);
+        assert!(!t.tem("setcap") && !t.tem("systemd") && !t.tem("Pronto."));
+        assert!(t.tem("Desativado:"));
+    }
+}
+
+#[test]
+fn agent_que_some_no_meio_do_ajuste_nao_vira_sucesso_nem_falha() {
+    let s = Servidor::novo();
+    s.estado().dns = false;
+    s.estado().cai_em = Some("/api/dns/enable-system");
+    let mut t = ajustes(&s);
+    t.clica("Ativar");
+    t.espera("parou de responder no meio do pedido");
+    // O pedido tinha sido feito: a tela mostra a situação de verdade.
+    t.espera("Ativado: o navegador encontra");
+}
+
+#[test]
+fn instala_o_certificado() {
+    let s = Servidor::novo();
+    s.estado().confianca = false;
+    let mut t = ajustes(&s);
+    t.espera("ainda não confia nos certificados");
+    s.estado().aviso_navegadores = "certutil não encontrado (instale libnss3-tools)";
+    t.clica("Instalar o certificado");
+    t.espera("não foi possível instalar em todos os navegadores");
+    s.estado().aviso_navegadores = "";
+    t.espera("O computador e pelo menos um navegador confiam");
+    t.clica("Instalar de novo");
+    t.espera("Feche os navegadores e abra de novo");
+    assert!(!t.tem("/home/"));
+    assert_eq!(caminhos(&s), ["/api/ca/install-trust"; 2]);
+}
+
+#[test]
+fn inicia_com_o_computador() {
+    let s = Servidor::novo();
+    let mut t = ajustes(&s);
+    t.clica("Iniciar com o computador");
+    t.espera("O Agent vai abrir quando você entrar");
+    t.espera("O Agent abre sozinho");
+    t.clica("Não iniciar sozinho");
+    t.espera("O Agent não abre mais sozinho");
+    assert_eq!(caminhos(&s), ["/api/autostart/enable", "/api/autostart/disable"]);
+}
+
+#[test]
+fn atualiza_e_reencontra_o_agent() {
+    let s = Servidor::novo();
+    s.estado().atualizacao = true;
+    // O Agent sai antes de responder, e volta depois.
+    s.estado().cai_em = Some("/api/update/install");
+    s.estado().reinicio = Some(Duration::from_millis(1500));
+    let mut t = Tela::nova(&s.url);
+    t.clica("Ver a atualização");
+    t.clica("Instalar atualização");
+    t.espera("O computador vai pedir a senha");
+    assert!(s.mudancas().is_empty(), "só com a confirmação");
+    t.clica("Instalar agora");
+    t.espera("Baixando a atualização: 50%");
+    t.espera("Ele está reiniciando");
+    assert!(!t.tem("O Agent não está em execução"));
+    t.espera("Pronto. O BuscaLogo Agent foi atualizado para a versão 0.1.31.");
+    t.espera("Você está na versão mais recente");
+    assert_eq!(caminhos(&s), ["/api/update/download", "/api/update/install"]);
+}
+
+#[test]
+fn atualizacao_que_falha_diz_o_que_aconteceu() {
+    let novo = || {
+        let s = Servidor::novo();
+        s.estado().atualizacao = true;
+        s
+    };
+    let instala = |s: &Servidor| {
+        let mut t = ajustes(s);
+        t.clica("Instalar atualização");
+        t.clica("Instalar agora");
+        t
+    };
+    // Baixou um arquivo alterado: nada é instalado.
+    let s = novo();
+    let corpo = json!({ "error": "sha256 não confere (esperado aa..., obtido bb...)" }).to_string();
+    s.estado().falhas = vec![("/api/update/download", 400, corpo)];
+    instala(&s).espera("O arquivo baixado está incompleto");
+    assert_eq!(caminhos(&s), ["/api/update/download"]);
+
+    // A conexão caiu durante o download.
+    let s = novo();
+    s.estado().cai_em = Some("/api/update/download");
+    instala(&s).espera("Nada foi instalado; tente de novo");
+    assert_eq!(caminhos(&s), ["/api/update/download"]);
+
+    // A pessoa fechou o pedido de senha.
+    let s = novo();
+    let corpo = json!({ "error": "dpkg: exit status 126" }).to_string();
+    s.estado().falhas = vec![("/api/update/install", 400, corpo)];
+    let mut t = instala(&s);
+    t.espera("A senha de administrador não foi confirmada");
+    t.espera("Instalar atualização");
+
+    // Instalou, mas o Agent não reiniciou.
+    let s = novo();
+    s.estado().reinicio = None;
+    instala(&s).espera("O Agent continua na versão 0.1.30");
+
+    // Reiniciou e não voltou.
+    let s = novo();
+    s.estado().reinicio = Some(Duration::from_secs(60));
+    let mut t = instala(&s);
+    t.espera("Ele está reiniciando");
+    t.espera("O Agent não está em execução");
+}
+
+#[test]
+fn instalacao_manual_abre_a_pagina_da_versao() {
+    let s = Servidor::novo();
+    (s.estado().atualizacao, s.estado().instalavel) = (true, false);
+    let mut t = ajustes(&s);
+    assert!(!t.tem("Instalar atualização"));
+    t.0.get_by_role_and_label(egui::accesskit::Role::Button, "Abrir a página da versão").click();
+    t.0.step();
+    assert_eq!(t.navegador().as_deref(), Some("https://github.com/exemplo/buscalogo/releases/tag/v0.1.31"));
+    assert!(s.mudancas().is_empty());
+}
+
+#[test]
+fn site_so_esta_no_ar_com_o_https_funcionando() {
+    let s = Servidor::novo();
+    let programa = TcpListener::bind("127.0.0.1:0").unwrap();
+    let destino = format!("http://{}", programa.local_addr().unwrap());
+    s.estado().dominios.push(dominio("loja.bl", &[]));
+    s.estado().sites =
+        vec![json!({ "host": "loja.bl", "type": "proxy", "upstream": destino, "enabled": true })];
+    s.estado().certificado = vec!["loja.bl".into()];
+    let mut t = Tela::nova(&s.url);
+    t.clica("Meus domínios");
+    t.espera("No ar");
+    // Sem clicar em nada: o HTTPS parou, e depois voltou em outra porta.
+    s.estado().https = false;
+    t.espera("Fora do ar");
+    assert!(!t.tem("No ar"));
+    (s.estado().https, s.estado().porta_https) = (true, 8443);
+    t.clica("Configurar");
+    t.espera("Outro programa deste computador ocupa a porta dos sites");
+    s.estado().porta_https = 443;
+    t.espera("No ar");
+}
+
+#[test]
+fn cliente_leve_so_tem_os_ajustes_dele() {
+    let s = Servidor::novo();
+    s.estado().cliente_leve = true;
+    let t = ajustes(&s);
+    assert!(t.tem("Abrir sites .bl e .lo"));
+    assert!(!t.tem("Iniciar com o computador") && !t.tem("BuscaLogo Agent 0.1.30"));
 }

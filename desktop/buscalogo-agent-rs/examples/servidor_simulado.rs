@@ -4,7 +4,9 @@
 //! Cenários: normal, vazio, muitos, sem-conta, conta-fechada, leve,
 //! desconectado, sem-dns, lento, atualizacao, chave-ausente, chave-danificada,
 //! chave-outra, chave-sem-cadastro, chave-recusada (só ao entrar),
-//! senha-no-destino, sem-confianca, versao-antiga (sem os campos da 0.1.34).
+//! senha-no-destino, sem-confianca, versao-antiga (sem os campos da 0.1.34),
+//! senha-negada (nenhum ajuste é aceito), sem-reinicio (instala e continua na
+//! versão velha), manual (não se atualiza sozinho), sem-https, porta-ocupada.
 
 #[path = "../tests/apoio/servidor.rs"]
 mod servidor;
@@ -78,7 +80,20 @@ fn main() {
             "desconectado" => e.conectado = false,
             "sem-dns" => e.dns = false,
             "lento" => e.demora = Duration::from_secs(5),
-            "atualizacao" => e.atualizacao = true,
+            "atualizacao" => {
+                (e.atualizacao, e.reinicio) = (true, Some(Duration::from_secs(8)));
+            }
+            "sem-reinicio" => (e.atualizacao, e.reinicio) = (true, None),
+            "manual" => (e.atualizacao, e.instalavel) = (true, false),
+            "sem-https" => e.https = false,
+            "porta-ocupada" => e.porta_https = 8443,
+            "senha-negada" => {
+                (e.dns, e.confianca, e.atualizacao) = (false, false, true);
+                let recusa = r#"{"error":"setcap cap_net_bind_service: exit status 126 ()"}"#;
+                e.falhas = ["/api/dns/", "/api/ca/install-trust", "/api/autostart/", "/api/update/install"]
+                    .map(|rota| (rota, 500, recusa.to_owned()))
+                    .to_vec();
+            }
             _ => {}
         }
     }

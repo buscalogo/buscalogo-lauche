@@ -6,7 +6,7 @@
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
-use crate::api::models::{Account, Certificate, DomainRecord, Settings, SiteEntry};
+use crate::api::models::{Account, Certificate, DomainRecord, Https, Settings, SiteEntry};
 use crate::api::owns;
 
 /// Marca das linhas TXT que guardam subdomínios (`internal/subdominio`).
@@ -130,6 +130,7 @@ pub struct Portfolio {
     pub domains: Vec<Domain>,
     pub sites: Vec<Site>,
     pub own_ports: Vec<u16>,
+    pub https: Https,
 }
 
 /// As respostas da API que formam um [`Portfolio`].
@@ -140,6 +141,7 @@ pub struct Sources {
     pub settings: Settings,
     pub certificate: Certificate,
     pub address: String,
+    pub https: Https,
 }
 
 impl Portfolio {
@@ -174,6 +176,7 @@ impl Portfolio {
             sites: sites.collect(),
             domains,
             own_ports,
+            https: s.https,
         }
     }
 
@@ -247,9 +250,16 @@ impl Portfolio {
         if !self.reaches_here(d, host) {
             return Health::Astray;
         }
+        // Os sites abrem em https: sem ele, o programa responder não adianta.
+        match self.https {
+            Https::Stopped => return Health::NoHttps,
+            Https::Moved => return Health::PortTaken,
+            Https::Working | Https::Disabled => {}
+        }
         match site.target.as_deref().map(alive) {
             Some(None) => Health::Checking,
             Some(Some(false)) => Health::Down,
+            _ if self.https == Https::Disabled => Health::Plain,
             _ if site.certified => Health::Up,
             _ => Health::Uncertified,
         }
@@ -490,9 +500,15 @@ pub enum Health {
     Off,
     /// O DNS aponta para outro computador.
     Astray,
+    /// O servidor HTTPS deste computador está parado.
+    NoHttps,
+    /// Outro programa ocupa a porta do HTTPS.
+    PortTaken,
     Checking,
     Down,
     Uncertified,
+    /// No ar, mas só sem HTTPS.
+    Plain,
     Up,
 }
 
@@ -504,8 +520,9 @@ impl Health {
             Self::Off => "Desligado",
             Self::Astray => "Não chega aqui",
             Self::Checking => "Conferindo…",
-            Self::Down => "Fora do ar",
+            Self::Down | Self::NoHttps | Self::PortTaken => "Fora do ar",
             Self::Uncertified => "No ar, com aviso",
+            Self::Plain => "No ar, sem cadeado",
             Self::Up => "No ar",
         }
     }
@@ -513,6 +530,15 @@ impl Health {
     pub fn advice(self) -> Option<&'static str> {
         match self {
             Self::Astray => Some("O endereço aponta para outro computador. Use Mudar e salve de novo."),
+            Self::NoHttps => {
+                Some("O acesso com cadeado (HTTPS) está parado neste computador. Reinicie o Agent.")
+            }
+            Self::PortTaken => Some(
+                "Outro programa deste computador ocupa a porta dos sites (443). Feche-o e reinicie o Agent.",
+            ),
+            Self::Plain => Some(
+                "O HTTPS está desligado nas configurações do Agent: o endereço só abre com http:// na frente.",
+            ),
             Self::Down => Some("O programa não respondeu. Veja se ele está aberto."),
             Self::Uncertified => Some("Falta o certificado, e o navegador vai avisar."),
             _ => None,
@@ -633,6 +659,7 @@ mod tests {
                 ..Default::default()
             },
             address: HERE.into(),
+            https: Https::Working,
         })
     }
 
@@ -697,6 +724,15 @@ mod tests {
         assert_eq!(p.health(d, "loja.bl", |_| None), Health::Checking);
         assert_eq!(p.health(d, "loja.bl", |_| Some(false)), Health::Down);
         assert_eq!(up("longe.loja.bl"), Health::Remote);
+        // Sem HTTPS nada abre, mesmo com o programa respondendo.
+        let sem_https = Portfolio { https: Https::Stopped, ..p.clone() };
+        assert_eq!(sem_https.health(d, "loja.bl", |_| Some(true)), Health::NoHttps);
+        assert_eq!(sem_https.health(d, "longe.loja.bl", |_| None), Health::Remote);
+        let ocupada = Portfolio { https: Https::Moved, ..p.clone() };
+        assert_eq!(ocupada.health(d, "loja.bl", |_| Some(true)), Health::PortTaken);
+        let sem_cadeado = Portfolio { https: Https::Disabled, ..p.clone() };
+        assert_eq!(sem_cadeado.health(d, "loja.bl", |_| Some(true)), Health::Plain);
+        assert_eq!(sem_cadeado.health(d, "loja.bl", |_| Some(false)), Health::Down);
         assert_eq!(up("torto.loja.bl"), Health::Astray);
     }
 

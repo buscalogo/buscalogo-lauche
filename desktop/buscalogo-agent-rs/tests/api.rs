@@ -399,3 +399,66 @@ fn recupera_a_conta_pela_copia() {
     let corpo = &s.mudancas()[0].corpo;
     assert_eq!((&corpo["password"], &corpo["backup"]["user"]["id"]), (&json!("senha-nova"), &json!("7")));
 }
+
+#[test]
+fn ajustes_dizem_como_a_situacao_ficou() {
+    let s = Servidor::novo();
+    let c = cliente(&s);
+    assert!(c.set_dns(false).unwrap() && !c.status().unwrap().system.uses_buscalogo_dns);
+    assert!(c.set_autostart(true).unwrap() && c.status().unwrap().autostart);
+    assert_eq!(c.install_trust().unwrap(), (true, true));
+    // Aceito, mas sem efeito.
+    for (rota, corpo) in [
+        ("/api/dns/", r#"{"ok":true,"system":{"uses_buscalogo_dns":false}}"#),
+        ("/api/autostart/", r#"{"ok":true,"enabled":false}"#),
+        (
+            "/api/ca/install-trust",
+            r#"{"ok":true,"system_trust_installed":true,"system_warning":"x","browsers_warning":"y"}"#,
+        ),
+    ] {
+        s.estado().falhas.push((rota, 200, corpo.into()));
+    }
+    assert!(!c.set_dns(true).unwrap() && !c.set_autostart(true).unwrap());
+    assert_eq!(c.install_trust().unwrap(), (false, false));
+}
+
+#[test]
+fn ajustes_levam_a_sessao_se_houver() {
+    let s = Servidor::novo();
+    cliente(&s).set_dns(true).unwrap();
+    assert_eq!(s.mudancas()[0].cookie, format!("bl_account_session={SESSAO}"));
+    // Sem conta também funcionam.
+    s.estado().conta = false;
+    cliente(&s).set_dns(true).unwrap();
+    assert_eq!(s.mudancas()[1].cookie, "");
+}
+
+#[test]
+fn recusa_da_senha_vira_frase_simples() {
+    let s = Servidor::novo();
+    for (codigo, bruto, texto) in [
+        (500, "desativar DNS sistema: exit status 126", "não foi confirmada"),
+        (500, "ativar DNS sistema: signal: killed ()", "O tempo para confirmar a senha"),
+        (500, "ativar autostart: open x: permission denied", "não conseguiu concluir"),
+    ] {
+        s.estado().falhas = vec![("/api/dns/", codigo, json!({ "error": bruto }).to_string())];
+        let erro = cliente(&s).set_dns(true).unwrap_err().to_string();
+        assert!(erro.contains(texto), "{erro}");
+        assert!(!erro.contains("exit") && !erro.contains("denied"), "{erro}");
+    }
+}
+
+#[test]
+fn https_em_outra_porta_ou_desligado_nao_e_o_mesmo_que_parado() {
+    use buscalogo_agent_ui::api::models::{Https, Status};
+    let estado = |web: &str, tls: &str| {
+        let texto = format!(r#"{{"web":{web},"config":{{"web":{{"tls":{tls}}}}}}}"#);
+        serde_json::from_str::<Status>(&texto).unwrap().https()
+    };
+    let padrao = r#"{"enabled":true,"port":443,"mode":"ca"}"#;
+    assert_eq!(estado("null", padrao), Https::Working);
+    assert_eq!(estado(r#"{"tls_running":true,"tls_port":443}"#, padrao), Https::Working);
+    assert_eq!(estado(r#"{"tls_running":true,"tls_port":8443}"#, padrao), Https::Moved);
+    assert_eq!(estado(r#"{"tls_running":false}"#, padrao), Https::Stopped);
+    assert_eq!(estado(r#"{"tls_running":false}"#, r#"{"enabled":false,"port":443}"#), Https::Disabled);
+}
