@@ -30,7 +30,7 @@ use crate::daemon::Kind;
 use crate::desktop::{Desktop, TrayEvent, icon};
 use crate::identity::{APP_ID, APP_NAME};
 use crate::relaunch::{Relaunch, Resume};
-use crate::service::{Event, Overview, Service, UpdateStep};
+use crate::service::{Event, Overview, Service, UpdateStep, updated};
 use crate::session::Session;
 use account::AccountView;
 use certificates::Certificates;
@@ -296,6 +296,10 @@ impl App {
                 let back = self.down.take().is_some();
                 self.start_error = None;
                 self.tried = true;
+                if self.service.daemon.seen(&o.status.version) {
+                    // O aviso de que ele não voltou já não vale.
+                    self.settings.update_step(UpdateStep::Finished(Ok(updated(&o.status.version))));
+                }
                 self.desktop.set_stops_agent(if o.light() { None } else { Some(self.service.daemon.ours()) });
                 let changed = signed_in.is_some_and(|s| self.domains.outdated(s));
                 // Um domínio registrado no site aparece sem a pessoa pedir.

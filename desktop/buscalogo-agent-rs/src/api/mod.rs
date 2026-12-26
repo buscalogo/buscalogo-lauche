@@ -28,8 +28,9 @@ const SLOW: Duration = Duration::from_secs(60);
 const PASSWORD: Duration = Duration::from_secs(300);
 /// O Agent espera o banco de dados por um minuto e meio, depois de parar o antigo.
 const REPAIR: Duration = Duration::from_secs(180);
-/// O Agent desiste de baixar em quinze minutos.
+/// O Agent desiste de baixar, e de instalar, em quinze minutos cada um.
 const DOWNLOAD: Duration = Duration::from_secs(16 * 60);
+const INSTALL: Duration = Duration::from_secs(16 * 60);
 /// Maior resposta aceita: a lista de domínios cresce com a rede.
 const MAX_BODY: u64 = 32 * 1024 * 1024;
 /// Cookie da sessão da conta.
@@ -528,7 +529,7 @@ impl Client {
     /// Instala o que foi baixado. Depois o Agent reinicia, às vezes antes de
     /// responder.
     pub fn install_update(&self) -> Result<Update> {
-        self.act("/api/update/install", PASSWORD)
+        self.act("/api/update/install", INSTALL)
     }
 }
 
@@ -593,6 +594,14 @@ fn hex_to_base64(hex: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// O prazo está no Agent; a janela tem de esperar mais do que ele.
+    #[test]
+    fn a_janela_espera_mais_que_o_agent_para_instalar() {
+        let go = include_str!("../../../../internal/update/install.go");
+        assert!(go.contains("const installLimit = 15 * time.Minute"), "acerte INSTALL também");
+        assert!(INSTALL >= Duration::from_secs(16 * 60));
+    }
 
     #[test]
     fn so_aceita_o_agent_deste_computador() {

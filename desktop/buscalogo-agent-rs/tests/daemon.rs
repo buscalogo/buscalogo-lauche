@@ -142,7 +142,7 @@ fn depois_de_atualizar_o_sucessor_continua_nosso() {
     let f = Falso::novo("sucessor", None);
     let (d, c) = (f.daemon(), Client::new(f.url()));
     d.start(&c).unwrap();
-    d.will_be_replaced(true);
+    d.will_be_replaced();
     // O script de atualização encerra este e abre outro, que não é filho da janela.
     f.encerra();
     espera(|| c.status() == Err(ApiError::Offline));
@@ -261,6 +261,46 @@ fn a_janela_se_troca_mesmo_sem_o_agent_mudar_de_versao() {
         t.step();
     }
     assert!(inicio.elapsed() >= Duration::from_millis(800));
+}
+
+/// A instalação passou do prazo da janela, e o Agent novo só voltou depois.
+#[test]
+fn agent_que_volta_depois_do_prazo_continua_nosso() {
+    let f = Falso::novo("atrasado", None);
+    let s = Servidor::em(&format!("127.0.0.1:{}", f.porta));
+    (s.estado().atualizacao, s.estado().andamento) = (true, "ready");
+    s.estado().reinicio = Some(Duration::from_secs(4));
+    let mut servico = None;
+    let mut t = monta(&f.url(), f.daemon(), None, |s| {
+        s.patience = Duration::from_secs(1);
+        servico = Some(s.clone());
+    });
+    t.state_mut().resume(Resume { hidden: false, ours: true });
+    for botao in ["Instalar atualização", "Instalar agora"] {
+        aparece(&mut t, botao);
+        t.get_by_label(botao).click();
+        t.step();
+    }
+    aparece(&mut t, "O Agent não está em execução");
+    aparece(&mut t, "O BuscaLogo Agent foi atualizado para a versão 0.1.31.");
+    assert!(t.query_all_by_label_contains("ainda não voltou").next().is_none());
+    // "Sair" volta a parar o Agent.
+    servico.unwrap().stop_daemon();
+    assert_eq!(s.mudancas().last().unwrap().caminho, "/api/shutdown");
+}
+
+/// Quem não era nosso não passa a ser, e uma tentativa que falhou não muda nada.
+#[test]
+fn sucessor_atrasado_so_e_nosso_se_o_anterior_era() {
+    let d = Daemon::with(None);
+    d.will_be_replaced();
+    d.not_replaced("0.1.30");
+    assert!(!d.seen("0.1.31") && !d.ours());
+    d.adopt();
+    d.not_replaced("0.1.30");
+    assert!(!d.seen("0.1.30") && !d.ours());
+    assert!(d.seen("0.1.31") && d.ours());
+    assert!(!d.seen("0.1.31"), "só avisa uma vez");
 }
 
 fn tela(url: &str, daemon: Daemon) -> Harness<'static, App> {

@@ -244,14 +244,14 @@ impl Service {
         self.background("atualizacao", move |c| {
             let tell = |step| {
                 if step == UpdateStep::Installing {
-                    daemon.will_be_replaced(true);
+                    daemon.will_be_replaced();
                 }
                 let _ = tx.send(Event::Update(step));
                 wake();
             };
             let result = install_update(c, &current, patience, tell);
             if result.is_err() {
-                daemon.will_be_replaced(false);
+                daemon.not_replaced(&current);
             }
             Event::Update(UpdateStep::Finished(result))
         });
@@ -262,11 +262,11 @@ impl Service {
     pub fn finish_update(&self, current: String) {
         let Self { patience, daemon, .. } = self.clone();
         self.background("reinicio", move |c| {
-            daemon.will_be_replaced(true);
+            daemon.will_be_replaced();
             let result = c.restart().map_err(|e| e.to_string());
             let result = result.and_then(|()| comes_back(c, &current, patience));
             if result.is_err() {
-                daemon.will_be_replaced(false);
+                daemon.not_replaced(&current);
             }
             Event::Update(UpdateStep::Finished(result))
         });
@@ -423,6 +423,10 @@ fn install_update(
     comes_back(c, current, patience)
 }
 
+pub fn updated(version: &str) -> String {
+    format!("Pronto. O BuscaLogo Agent foi atualizado para a versão {version}.")
+}
+
 /// Espera o Agent voltar em uma versão que não seja `current`.
 fn comes_back(c: &Client, current: &str, patience: Duration) -> Result<String, String> {
     let started = Instant::now();
@@ -432,7 +436,7 @@ fn comes_back(c: &Client, current: &str, patience: Duration) -> Result<String, S
         let version = c.status().map(|s| s.version);
         answered = version.is_ok();
         if let Some(version) = version.ok().filter(|v| v != current) {
-            return Ok(format!("Pronto. O BuscaLogo Agent foi atualizado para a versão {version}."));
+            return Ok(updated(&version));
         }
     }
     Err(if answered {

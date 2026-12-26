@@ -41,6 +41,9 @@ struct Running {
     child: Option<Child>,
     /// Uma atualização vai trocar o processo por outro, que continua nosso.
     replaced: bool,
+    /// A versão que era nossa quando a espera pela troca acabou. Se outra
+    /// aparecer, a troca aconteceu depois disso.
+    late: Option<String>,
 }
 
 #[derive(Default)]
@@ -79,10 +82,29 @@ impl Daemon {
         r.child.is_some() || r.replaced
     }
 
-    /// O Agent vai reiniciar em outro processo, ou desistiu disso.
-    pub fn will_be_replaced(&self, yes: bool) {
-        let ours = yes && self.ours();
+    /// O Agent vai reiniciar em outro processo.
+    pub fn will_be_replaced(&self) {
+        let ours = self.ours();
         self.lock().replaced = ours;
+    }
+
+    /// A troca do Agent de versão `current` falhou, ou demorou demais: ele
+    /// ainda pode voltar mais tarde.
+    pub fn not_replaced(&self, current: &str) {
+        let mut r = self.lock();
+        if std::mem::take(&mut r.replaced) {
+            r.late = Some(current.to_owned());
+        }
+    }
+
+    /// O Agent respondeu, nesta versão. `true` se é o sucessor que atrasou.
+    pub fn seen(&self, version: &str) -> bool {
+        let mut r = self.lock();
+        let arrived = r.late.as_deref().is_some_and(|late| late != version);
+        if arrived {
+            (r.late, r.replaced) = (None, true);
+        }
+        arrived
     }
 
     /// O Agent em execução foi aberto pela janela que esta substituiu.
@@ -127,7 +149,7 @@ impl Daemon {
                 eprintln!("{}: {e}", path.display());
                 "Não foi possível abrir o BuscaLogo Agent. Instale-o de novo.".to_owned()
             })?;
-            *self.lock() = Running { child: Some(child), replaced: false };
+            *self.lock() = Running { child: Some(child), ..Default::default() };
         }
         if answers(client, PATIENCE, || !self.ours()) {
             return Ok(if self.ours() { Started::Ours } else { Started::Attached });
@@ -152,7 +174,7 @@ impl Daemon {
         if !self.ours() {
             return;
         }
-        let Running { child, replaced } = std::mem::take(&mut *self.lock());
+        let Running { child, replaced, .. } = std::mem::take(&mut *self.lock());
         let Some(mut child) = child else {
             // O sucessor, depois de uma atualização: não é processo nosso.
             let _ = client.shut_down();
