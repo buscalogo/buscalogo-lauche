@@ -15,4 +15,5 @@ pub mod relaunch;
 pub mod render;
 pub mod secret;
 pub mod service;
+pub mod session;
 pub mod ui;

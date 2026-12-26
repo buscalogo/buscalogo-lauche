@@ -108,6 +108,11 @@ fn facts(o: &Overview, config: &Config) -> [Fact; 4] {
     let dns = Fact { icon: Icon::Search, label: "DNS", tone, value: value.into(), detail: detail.into() };
 
     let (tone, value, detail) = match &o.account {
+        None if o.account_stuck => (
+            Tone::Attention,
+            "O banco de dados não abriu".to_owned(),
+            "A conta não foi apagada. Veja o que fazer em Minha conta",
+        ),
         None => (
             Tone::Quiet,
             "Tentando de novo…".to_owned(),

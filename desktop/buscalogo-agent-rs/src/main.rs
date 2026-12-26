@@ -11,6 +11,7 @@ use buscalogo_agent_ui::daemon::Daemon;
 use buscalogo_agent_ui::identity::{API_ENV, APP_ID, DEFAULT_API};
 use buscalogo_agent_ui::relaunch::{RESUME, Relaunch, Resume};
 use buscalogo_agent_ui::service::{Event, Service};
+use buscalogo_agent_ui::session::Session;
 use buscalogo_agent_ui::{config, desktop, memory, render, ui};
 use fastframe_instance::{Claim, Slot};
 use fastframe_shell::{Shell, Waker};
@@ -51,13 +52,15 @@ fn main() -> ExitCode {
         }
     };
     let result = run(&base, resume, relaunch.clone());
-    #[cfg(unix)]
     let result = match relaunch.and_then(|r| Some((r.take()?, r))) {
-        // Se o programa novo não abrir, a janela de antes volta.
-        Some((resume, relaunch)) if result.is_ok() => {
-            eprintln!("não foi possível abrir a versão nova: {}", relaunch.run(&base, resume));
-            run(&base, Some(resume), None)
-        }
+        Some((resume, relaunch)) if result.is_ok() => match relaunch.run(&base, resume) {
+            Ok(()) => return ExitCode::SUCCESS,
+            // Se o programa novo não abrir, a janela de antes volta.
+            Err(e) => {
+                eprintln!("não foi possível abrir a versão nova: {e}");
+                run(&base, Some(resume), None)
+            }
+        },
         _ => result,
     };
     match result {
@@ -106,7 +109,8 @@ fn run(base: &str, resume: Option<Resume>, relaunch: Option<Arc<Relaunch>>) -> R
         service
     };
     let desktop = desktop::Desktop::new(&waker);
-    let mut app = ui::App::new(ui::Parts { store, config, service, events, desktop, relaunch });
+    let session = Session::new(base, &waker);
+    let mut app = ui::App::new(ui::Parts { store, config, service, events, desktop, session, relaunch });
     if let Some(resume) = resume {
         app.resume(resume);
     }

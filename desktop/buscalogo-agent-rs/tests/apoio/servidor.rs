@@ -360,6 +360,11 @@ fn responder(e: &mut Estado, p: &Pedido) -> (u16, Value) {
                 }),
             )
         }
+        // O reparo faz o banco responder.
+        ("POST", "/api/couchdb/repair") => {
+            e.banco = true;
+            (200, json!({ "ok": true }))
+        }
         ("POST", "/api/shutdown") => {
             e.fora_ate = Some(Instant::now() + Duration::from_secs(3600));
             (200, json!({ "ok": true }))

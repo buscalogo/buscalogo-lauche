@@ -182,7 +182,7 @@ fn a_janela_nova_herda_o_agent_e_so_troca_por_um_arquivo_mais_novo() {
     let troca = Arc::new(Relaunch::of(&arquivo).unwrap());
     let mut t = com_troca(&f.url(), f.daemon(), Some(troca.clone()));
     t.state_mut().resume(Resume { hidden: false, ours: true });
-    aparece(&mut t, "Pronto. O BuscaLogo Agent foi atualizado para a versão 0.1.30.");
+    aparece(&mut t, "Pronto. O BuscaLogo Agent está na versão 0.1.30.");
     let passa = |t: &mut Harness<'static, App>| {
         for _ in 0..80 {
             std::thread::sleep(Duration::from_millis(10));
@@ -225,6 +225,7 @@ fn com_troca(url: &str, daemon: Daemon, relaunch: Option<Arc<Relaunch>>) -> Harn
         service,
         events,
         desktop: Desktop::default(),
+        session: Default::default(),
         relaunch,
     };
     let mut pronto = false;

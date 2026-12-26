@@ -10,7 +10,7 @@ use std::time::Duration;
 use buscalogo_agent_ui::api::models::{Availability, KeyState};
 use buscalogo_agent_ui::api::{ApiError, Client};
 use buscalogo_agent_ui::domains::Choice;
-use buscalogo_agent_ui::secret::Backup;
+use buscalogo_agent_ui::secret::{Backup, Saved};
 use buscalogo_agent_ui::service::{Event, Service};
 use serde_json::json;
 use servidor::{ENDERECO, SESSAO, Servidor, dominio};
@@ -210,6 +210,28 @@ fn a_senha_interna_do_agent_e_descartada() {
     let erro = c.status().unwrap_err();
     assert_eq!(erro, ApiError::Unexpected);
     assert!(!format!("{erro:?} {erro}").contains("nao-deve-ser-lida"));
+}
+
+#[test]
+fn sem_o_banco_recupera_so_com_a_confirmacao() {
+    let s = Servidor::novo();
+    {
+        let mut e = s.estado();
+        (e.sabe_que_nao_sabe, e.conta, e.banco) = (true, false, false);
+    }
+    let c = cliente(&s);
+    let erro = c.restore(&copia("bia"), &"senha-nova".into(), false).unwrap_err();
+    assert!(erro.to_string().contains("Confirme a troca") && s.mudancas().is_empty());
+    assert!(c.restore(&copia("bia"), &"senha-nova".into(), true).is_ok());
+    assert_eq!(s.mudancas()[0].caminho, "/api/account/import");
+}
+
+#[test]
+fn o_lugar_da_copia_aparece_como_a_pessoa_o_conhece() {
+    let lugar = |p: &str| Saved { path: p.into(), protected: true }.place();
+    assert_eq!(lugar(r"\\?\C:\Users\Bia\copia.json"), r"C:\Users\Bia\copia.json");
+    assert_eq!(lugar(r"\\?\UNC\casa\fotos\copia.json"), r"\\casa\fotos\copia.json");
+    assert_eq!(lugar("/home/bia/copia.json"), "/home/bia/copia.json");
 }
 
 fn copia(usuario: &str) -> Backup {

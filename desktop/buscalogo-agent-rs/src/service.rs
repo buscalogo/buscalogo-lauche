@@ -10,7 +10,7 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use crate::api::models::{Account, Availability, Certificate, KeyState, Mesh, Status, Update};
-use crate::api::{ApiError, Client};
+use crate::api::{ApiError, Client, Repair};
 use crate::autostart::Folders;
 use crate::daemon::{Daemon, Started};
 use crate::domains::{Portfolio, Sources, Step, answers};
@@ -31,6 +31,9 @@ pub struct Overview {
     /// `None` quando o Agent não soube dizer.
     pub mesh: Option<Mesh>,
     pub account: Option<Account>,
+    /// O Agent não consegue consultar a conta há mais tempo que o de uma partida
+    /// normal.
+    pub account_stuck: bool,
     pub update: Option<Update>,
 }
 
@@ -66,6 +69,8 @@ pub enum Event {
     },
     /// O arquivo escolhido, já conferido; `None` se a pessoa desistiu.
     BackupChosen(Option<Result<Backup, &'static str>>),
+    /// Fim do reparo do banco de dados.
+    Repaired(Result<Repair, ApiError>),
     /// Onde a cópia de segurança foi salva; `None` se a pessoa desistiu.
     BackupSaved(Option<Result<Saved, String>>),
     /// Fim de uma mudança; o texto já está pronto para a tela.
@@ -127,6 +132,8 @@ pub struct Service {
     /// Quanto esperar o Agent voltar depois de uma atualização.
     pub patience: Duration,
     pub daemon: Arc<Daemon>,
+    /// Quanto a consulta da conta pode demorar em uma partida normal.
+    pub account_patience: Duration,
     /// De onde saber se o Agent abre sozinho. `None`: vale o que ele diz.
     pub autostart: Option<Folders>,
     /// Pergunta onde salvar um arquivo com este nome.
@@ -144,6 +151,7 @@ impl Service {
             wake: Arc::new(wake),
             patience: PATIENCE,
             daemon: Arc::default(),
+            account_patience: Duration::from_secs(60),
             autostart: None,
             choose_place: Arc::new(choose_place),
             running: Arc::default(),
@@ -278,6 +286,10 @@ impl Service {
         self.account(AccountChange::SignedOut, Client::sign_out);
     }
 
+    pub fn repair_database(&self) {
+        self.background("reparo", |c| Event::Repaired(c.repair_database()));
+    }
+
     pub fn restore(&self, backup: Backup, password: Password, replace: bool) {
         self.account(AccountChange::Restored, move |c| c.restore(&backup, &password, replace));
     }
@@ -286,7 +298,7 @@ impl Service {
     pub fn choose_backup(&self) {
         self.background("arquivo", |_| {
             // Onde o navegador costuma salvar a cópia.
-            let downloads = std::env::home_dir().map(|home| home.join("Downloads"));
+            let downloads = start_folder().map(|home| home.join("Downloads"));
             let dialog = rfd::FileDialog::new()
                 .set_directory(downloads.filter(|d| d.is_dir()).unwrap_or_default())
                 .set_title("Escolha a cópia de segurança")
@@ -343,9 +355,15 @@ impl Service {
     }
 }
 
+/// Pasta da pessoa. No Windows, a janela do sistema já abre em Documentos ou na
+/// última pasta usada, onde a cópia foi salva.
+fn start_folder() -> Option<PathBuf> {
+    if cfg!(windows) { None } else { std::env::home_dir() }
+}
+
 fn choose_place(name: &str) -> Option<PathBuf> {
     rfd::FileDialog::new()
-        .set_directory(std::env::home_dir().unwrap_or_default())
+        .set_directory(start_folder().unwrap_or_default())
         .set_file_name(name)
         .set_title("Salvar a cópia de segurança")
         .add_filter("Cópia de segurança", &["json"])
@@ -355,7 +373,15 @@ fn choose_place(name: &str) -> Option<PathBuf> {
 fn overview(c: &Client) -> Result<Overview, ApiError> {
     // O estado geral é indispensável; o resto pode faltar sem esconder a tela.
     let status = c.status()?;
-    Ok(Overview { status, mesh: c.mesh().ok(), account: c.account().ok(), update: c.update().ok() })
+    let account = c.account();
+    Ok(Overview {
+        status,
+        mesh: c.mesh().ok(),
+        // Quem conta o tempo é a interface.
+        account_stuck: account == Err(ApiError::AccountUnread),
+        account: account.ok(),
+        update: c.update().ok(),
+    })
 }
 
 fn install_update(

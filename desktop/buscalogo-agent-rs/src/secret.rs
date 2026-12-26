@@ -179,6 +179,17 @@ pub struct Saved {
     pub protected: bool,
 }
 
+impl Saved {
+    /// O lugar como a pessoa o conhece, sem o `\\?\` que o Windows acrescenta.
+    pub fn place(&self) -> String {
+        let path = self.path.display().to_string();
+        if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{share}");
+        }
+        path.strip_prefix(r"\\?\").map(str::to_owned).unwrap_or(path)
+    }
+}
+
 fn temporary(path: &Path) -> bool {
     let common = ["/tmp", "/var/tmp", "/dev/shm"].map(PathBuf::from);
     let own = std::env::temp_dir();

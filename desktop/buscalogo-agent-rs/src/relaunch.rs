@@ -2,9 +2,14 @@
 //!
 //! O pacote troca o arquivo no disco, mas o programa antigo continua na
 //! memória. Quando o Agent volta em outra versão e o arquivo é mais novo, a
-//! janela fecha e o mesmo processo passa a ser o programa novo.
+//! janela fecha e abre o programa novo: no Linux, no mesmo processo.
+//!
+//! No Windows o instalador costuma fechar a janela e abri-la de novo (ver
+//! `session`). Se ele trocar o arquivo sem fechá-la, vale o mesmo que no Linux.
 
+use std::io::Error;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
@@ -46,13 +51,8 @@ pub struct Relaunch {
 }
 
 impl Relaunch {
-    /// No Windows o arquivo de um programa aberto não é trocado: o instalador
-    /// pede para fechá-lo.
+    /// Tem de ser na partida: depois da troca, o Linux diz "(deleted)".
     pub fn here() -> Option<Self> {
-        if !cfg!(unix) {
-            return None;
-        }
-        // Tem de ser na partida: depois da troca, o sistema diz "(deleted)".
         Self::of(&std::env::current_exe().ok()?)
     }
 
@@ -81,22 +81,21 @@ impl Relaunch {
         self.next().take()
     }
 
-    /// Vira o programa novo. Só volta se não conseguir.
-    #[cfg(unix)]
-    pub fn run(&self, base: &str, resume: Resume) -> std::io::Error {
-        use std::os::unix::process::CommandExt;
-        if let Err(e) = self.check() {
-            return e;
-        }
-        std::process::Command::new(&self.path).args(["--api", base, RESUME, resume.argument()]).exec()
+    /// Abre o programa novo no lugar deste, que deve terminar em seguida. No
+    /// Linux o processo é o mesmo, e só volta aqui se não conseguir.
+    pub fn run(&self, base: &str, resume: Resume) -> std::io::Result<()> {
+        self.check()?;
+        let mut command = Command::new(&self.path);
+        command.args(["--api", base, RESUME, resume.argument()]);
+        #[cfg(unix)]
+        return Err(std::os::unix::process::CommandExt::exec(&mut command));
+        #[cfg(not(unix))]
+        command.spawn().map(drop)
     }
 
-    /// Depois do `exec` não há volta: antes, o programa novo tem de ser esta
+    /// Depois da troca não há volta: antes, o programa novo tem de ser esta
     /// janela (o pacote pode trazer a Neutralino) e abrir neste computador.
-    #[cfg(unix)]
     fn check(&self) -> std::io::Result<()> {
-        use std::io::Error;
-        use std::process::{Command, Stdio};
         let program = std::fs::read(&self.path)?;
         if !program.windows(RESUME.len()).any(|w| w == RESUME.as_bytes()) {
             return Err(Error::other("é outro programa"));

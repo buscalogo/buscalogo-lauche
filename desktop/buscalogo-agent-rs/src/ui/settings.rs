@@ -17,6 +17,8 @@ pub struct SettingsView {
     note: Option<(Setting, Tone, String)>,
     confirm_dns_off: bool,
     confirm_update: bool,
+    /// Rolar a tela até a confirmação.
+    reveal: bool,
     confirm_stop: bool,
     /// A atualização em andamento.
     updating: Option<UpdateStep>,
@@ -220,6 +222,7 @@ impl SettingsView {
         if !self.confirm_stop {
             if ui.add(Button::new("Parar o Agent").disabled(self.blocked())).clicked() {
                 self.confirm_stop = true;
+                self.reveal = true;
                 self.note = None;
             }
         } else {
@@ -244,6 +247,10 @@ impl SettingsView {
                     self.confirm_stop = false;
                 }
             });
+            // Em telas baixas, os botões nasceriam fora da vista.
+            if std::mem::take(&mut self.reveal) {
+                ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+            }
         }
         self.result(ui, |s| s == Setting::Stop);
     }

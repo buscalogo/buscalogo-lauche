@@ -7,8 +7,8 @@ use egui::text_edit::TextEditState;
 use fastframe_ui::{Alert, Button, GroupBox, Input, Label, TextRole, Toggle};
 
 use super::widgets::{Tone, hint, muted, page, state};
-use crate::api::ApiError;
 use crate::api::models::{Account, KeyState};
+use crate::api::{ApiError, Repair};
 use crate::config::Config;
 use crate::secret::{Backup, PASSWORD_MAX, Password, Saved};
 use crate::service::{AccountChange, Service};
@@ -41,6 +41,8 @@ pub struct AccountView {
     choosing: bool,
     /// Pedindo confirmação para sair.
     leaving: bool,
+    repairing: bool,
+    repaired: Option<Result<Repair, ApiError>>,
     /// Escolhendo onde salvar a cópia, ou salvando.
     saving: bool,
     /// Onde a cópia foi salva; `None` se a pessoa desistiu.
@@ -61,7 +63,13 @@ impl AccountView {
     /// Esquece o que foi digitado, inclusive no histórico de "desfazer".
     pub fn forget(&mut self, ctx: Option<&egui::Context>) {
         // O pedido em andamento continua valendo.
-        *self = Self { busy: self.busy, choosing: self.choosing, saving: self.saving, ..Self::default() };
+        *self = Self {
+            busy: self.busy,
+            choosing: self.choosing,
+            saving: self.saving,
+            repairing: self.repairing,
+            ..Self::default()
+        };
         if let Some(ctx) = ctx {
             ctx.data_mut(|d| d.remove_by_type::<TextEditState>());
         }
@@ -114,6 +122,11 @@ impl AccountView {
         !self.username.is_empty() || !self.password.get().is_empty() || self.backup.is_some()
     }
 
+    pub fn repaired(&mut self, result: Result<Repair, ApiError>) {
+        self.repairing = false;
+        self.repaired = Some(result);
+    }
+
     pub fn backup_saved(&mut self, saved: Option<Result<Saved, String>>) {
         self.saving = false;
         self.saved = Some(saved);
@@ -123,6 +136,7 @@ impl AccountView {
         &mut self,
         ui: &mut Ui,
         account: Option<&Account>,
+        stuck: bool,
         service: &Service,
         config: &mut Config,
     ) -> Output {
@@ -140,6 +154,8 @@ impl AccountView {
                 ui.add_space(4.0);
             }
             match account {
+                None if stuck && self.restoring => self.restore(ui, None, service),
+                None if stuck => self.stuck(ui, service),
                 None => {
                     state(ui, Tone::Attention, "Não foi possível consultar a conta. Tentando de novo…");
                     muted(
@@ -157,7 +173,7 @@ impl AccountView {
                     out.open_panel = ui.add(Button::primary("Abrir o painel completo")).clicked();
                 }
                 Some(a) if a.logged_in => self.signed_in(ui, a, service, config, &mut out),
-                Some(a) if self.restoring => self.restore(ui, a, service),
+                Some(a) if self.restoring => self.restore(ui, Some(a), service),
                 // Se a situação mudar com a tela aberta, o aviso lido não vale mais.
                 Some(a)
                     if a.key.unusable() && self.starting_over.is_some_and(|k| k.lost() == a.key.lost()) =>
@@ -398,6 +414,52 @@ impl AccountView {
         }
     }
 
+    /// O banco de dados não abre: dá para repará-lo ou recuperar a conta. Criar
+    /// outra, não.
+    fn stuck(&mut self, ui: &mut Ui, service: &Service) {
+        state(ui, Tone::Attention, "O banco de dados em que a conta está guardada não abriu");
+        muted(
+            ui,
+            "Isso não quer dizer que a conta foi apagada. O Agent continua tentando sozinho, mas já passou \
+             do tempo normal.",
+        );
+        ui.add_space(6.0);
+        GroupBox::new().fill().show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.add(Label::new("Reparar o banco de dados").font(TextRole::Title3));
+            muted(ui, "Tente isto primeiro. Pode levar até três minutos, e nada é apagado.");
+            let button = Button::primary("Reparar banco de dados").loading(self.repairing);
+            if ui.add(button.disabled(self.repairing || self.busy)).clicked() {
+                self.repairing = true;
+                self.repaired = None;
+                service.repair_database();
+            }
+            match &self.repaired {
+                None => {}
+                Some(Ok(Repair::Done)) => {
+                    ui.add(Alert::success("Banco de dados reparado. Procurando a conta…"));
+                }
+                Some(Ok(Repair::Already)) => {
+                    ui.add(Alert::info("O Agent já está reparando o banco de dados. Espere um pouco."));
+                }
+                Some(Err(ApiError::Timeout | ApiError::Offline)) => {
+                    ui.add(Alert::warning(
+                        "O Agent parou de responder durante o reparo. Se esta tela não mudar em alguns \
+                         minutos, reinicie o computador.",
+                    ));
+                }
+                Some(Err(e)) => {
+                    ui.add(Alert::error(format!("O reparo não funcionou. {e}")));
+                }
+            }
+        });
+        ui.add_space(6.0);
+        ui.add(Label::new("Se o reparo não resolver").font(TextRole::Headline));
+        hint(ui, "Com o arquivo da cópia de segurança, dá para recuperar a conta e os domínios.");
+        let button = Button::new(RESTORE).disabled(self.repairing);
+        self.restore_button(ui, button);
+    }
+
     fn restore_button(&mut self, ui: &mut Ui, button: Button) {
         if ui.add(button.disabled(self.busy)).clicked() {
             self.forget(Some(ui.ctx()));
@@ -405,8 +467,9 @@ impl AccountView {
         }
     }
 
-    fn restore(&mut self, ui: &mut Ui, account: &Account, service: &Service) {
-        let replaces = account.replaceable();
+    fn restore(&mut self, ui: &mut Ui, account: Option<&Account>, service: &Service) {
+        // Sem saber da conta, vale o cuidado de quem tem uma.
+        let replaces = account.is_none_or(Account::replaceable);
         // Também dá para soltar o arquivo na janela.
         let dropped = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
         if let Some(path) = dropped.filter(|_| !self.busy) {
@@ -442,7 +505,10 @@ impl AccountView {
                 enter = self.new_password(ui);
                 if replaces {
                     ui.add_space(4.0);
-                    ui.add(Alert::warning(if account.key == KeyState::Unregistered {
+                    ui.add(Alert::warning(if account.is_none() {
+                        "Este computador pode já ter uma conta, que o Agent não consegue consultar agora. Se a do \
+                         arquivo for outra, a que está aqui só volta com a cópia de segurança dela."
+                    } else if account.is_some_and(|a| a.key == KeyState::Unregistered) {
                         "Este computador já tem uma chave. Se a do arquivo for outra, os domínios da que está \
                          aqui só voltam com a cópia de segurança dela."
                     } else {
@@ -507,9 +573,9 @@ impl AccountView {
                 Some(Some(Err(e))) => {
                     ui.add(Alert::error(e.as_str()));
                 }
-                Some(Some(Ok(Saved { path, protected }))) => {
-                    state(ui, Tone::Good, &format!("Cópia salva em {}", path.display()));
-                    if !protected {
+                Some(Some(Ok(saved))) => {
+                    state(ui, Tone::Good, &format!("Cópia salva em {}", saved.place()));
+                    if !saved.protected {
                         hint(ui, "Esse disco não protege o arquivo: quem o conectar em outro computador pode ler.");
                     }
                     muted(ui, "Se ela ficou neste computador, copie-a também para um pen drive e guarde-o bem.");

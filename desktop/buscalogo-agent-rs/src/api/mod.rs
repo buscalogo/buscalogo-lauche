@@ -27,6 +27,8 @@ const QUICK: Duration = Duration::from_secs(10);
 const SLOW: Duration = Duration::from_secs(60);
 /// Pedidos que esperam a senha de administrador, às vezes mais de uma vez.
 const PASSWORD: Duration = Duration::from_secs(300);
+/// O Agent espera o banco de dados por um minuto e meio, depois de parar o antigo.
+const REPAIR: Duration = Duration::from_secs(180);
 /// O Agent desiste de baixar em quinze minutos.
 const DOWNLOAD: Duration = Duration::from_secs(16 * 60);
 /// Maior resposta aceita: a lista de domínios cresce com a rede.
@@ -34,6 +36,7 @@ const MAX_BODY: u64 = 32 * 1024 * 1024;
 /// Cookie da sessão da conta.
 const SESSION_COOKIE: &str = "bl_account_session";
 
+const REPAIRING: &str = "O banco de dados já está sendo reparado. Espere um pouco.";
 const HAS_ACCOUNT: &str =
     "Este computador já tem uma conta. Entre nela ou recupere-a com a cópia de segurança.";
 const WORKING: &str = "A conta deste computador está funcionando; nada foi trocado. Entre nela.";
@@ -121,6 +124,7 @@ fn explain(code: u16, raw: &str) -> ApiError {
             "a senha dele está escondida",
             "O programa deste endereço usa uma senha que esta janela não mostra. Faça a mudança no painel completo, escrevendo a senha de novo.",
         ),
+        ("já está sendo reparado", REPAIRING),
         ("já registrado", "Esse nome já tem dono."),
         ("não é o dono", "Esse domínio não é seu."),
         ("rate limit", "Você já registrou muitos nomes na última hora. Espere um pouco e tente de novo."),
@@ -223,6 +227,13 @@ fn encode(text: &str) -> String {
         }
         out
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repair {
+    Done,
+    /// O próprio Agent já estava reparando.
+    Already,
 }
 
 /// Sessão da conta. Sem `Debug`, para nunca aparecer em log.
@@ -450,7 +461,12 @@ impl Client {
         if let Some(problem) = password.problem() {
             return Err(ApiError::Refused(problem.into()));
         }
-        if self.account()?.replaceable() && !replace {
+        let replaces = match self.account() {
+            // Sem saber da conta, a pessoa confirma como se houvesse uma.
+            Err(ApiError::AccountUnread) => true,
+            other => other?.replaceable(),
+        };
+        if replaces && !replace {
             return Err(ApiError::Refused("Confirme a troca da conta deste computador.".into()));
         }
         let mut body = Zeroizing::new(Vec::with_capacity(backup.json().len() + 1024));
@@ -561,6 +577,20 @@ impl Client {
     /// Pede ao Agent para encerrar.
     pub fn shut_down(&self) -> Result<()> {
         self.act::<serde_json::Value>("/api/shutdown", QUICK).map(drop)
+    }
+
+    /// Repara o banco de dados em que o Agent guarda a conta. Não a apaga.
+    pub fn repair_database(&self) -> Result<Repair> {
+        match self.act::<Value>("/api/couchdb/repair", REPAIR) {
+            Ok(_) => Ok(Repair::Done),
+            Err(ApiError::Refused(text)) if text == REPAIRING => Ok(Repair::Already),
+            // Só com a API aberta para a rede e uma janela que ele não reconhece.
+            // Entrar na conta, sem o banco, não é possível.
+            Err(ApiError::LoginRequired) => Err(ApiError::Refused(
+                "O Agent não aceitou o pedido desta janela. Reinicie o computador.".into(),
+            )),
+            Err(e) => Err(e),
+        }
     }
 
     pub fn set_autostart(&self, on: bool) -> Result<bool> {

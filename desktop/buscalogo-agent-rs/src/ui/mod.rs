@@ -32,6 +32,7 @@ use crate::desktop::{Desktop, TrayEvent, icon};
 use crate::identity::{APP_ID, APP_NAME};
 use crate::relaunch::{Relaunch, Resume};
 use crate::service::{Event, Overview, Service, UpdateStep};
+use crate::session::Session;
 use account::AccountView;
 use certificates::Certificates;
 use domains::DomainsView;
@@ -61,6 +62,7 @@ pub struct Parts {
     pub service: Service,
     pub events: Receiver<Event>,
     pub desktop: Desktop,
+    pub session: Session,
     /// `None` onde a janela não se troca sozinha.
     pub relaunch: Option<Arc<Relaunch>>,
 }
@@ -94,6 +96,11 @@ pub struct App {
     /// A consulta em andamento é de antes de a conta mudar.
     stale: bool,
     mascot: Option<TextureHandle>,
+    session: Session,
+    /// O instalador ou o fim da sessão pediu para fechar.
+    ending: bool,
+    /// Desde quando o Agent não consegue consultar a conta.
+    unread_since: Option<Instant>,
     relaunch: Option<Arc<Relaunch>>,
     /// Esta janela substituiu a de antes da atualização, e ainda não disse.
     resumed: Option<Resume>,
@@ -116,7 +123,7 @@ pub struct App {
 
 impl App {
     pub fn new(parts: Parts) -> Self {
-        let Parts { store, config, service, events, desktop, relaunch } = parts;
+        let Parts { store, config, service, events, desktop, session, relaunch } = parts;
         Self {
             store,
             config,
@@ -138,6 +145,9 @@ impl App {
             certificates: Certificates::default(),
             stale: false,
             mascot: None,
+            session,
+            ending: false,
+            unread_since: None,
             relaunch,
             resumed: None,
             first_version: None,
@@ -176,9 +186,9 @@ impl App {
         relaunch.ask(Resume { hidden: self.headless, ours: self.service.daemon.ours() });
     }
 
-    /// A janela vai fechar para abrir a nova.
-    fn renewing(&self) -> bool {
-        self.relaunch.as_ref().is_some_and(|r| r.asked())
+    /// O app vai fechar sem que a pessoa tenha pedido: o Agent continua.
+    fn leaving(&self) -> bool {
+        self.ending || self.relaunch.as_ref().is_some_and(|r| r.asked())
     }
 
     pub fn viewport(&self) -> egui::ViewportBuilder {
@@ -236,6 +246,10 @@ impl App {
                 self.settings.update_step(step);
             }
             Event::BackupChosen(chosen) => self.account.backup_chosen(chosen),
+            Event::Repaired(result) => {
+                self.account.repaired(result);
+                self.recheck();
+            }
             Event::BackupSaved(saved) => self.account.backup_saved(saved),
             Event::Saved(result) => self.domains.saved(result, &self.service),
             Event::Probed(result) => self.domains.probed(result, &self.service),
@@ -255,7 +269,13 @@ impl App {
             return;
         }
         match result {
-            Ok(o) => {
+            Ok(mut o) => {
+                if o.account_stuck {
+                    let since = *self.unread_since.get_or_insert_with(Instant::now);
+                    o.account_stuck = since.elapsed() >= self.service.account_patience;
+                } else {
+                    self.unread_since = None;
+                }
                 let signed_in = o.account.as_ref().map(|a| a.logged_in);
                 let back = self.down.take().is_some();
                 self.start_error = None;
@@ -268,7 +288,7 @@ impl App {
                 let version = &o.status.version;
                 self.outdated |= self.first_version.get_or_insert_with(|| version.clone()) != version;
                 if let Some(resume) = self.resumed.take() {
-                    let text = format!("Pronto. O BuscaLogo Agent foi atualizado para a versão {version}.");
+                    let text = format!("Pronto. O BuscaLogo Agent está na versão {version}.");
                     self.settings.update_step(UpdateStep::Finished(Ok(text)));
                     if !resume.hidden {
                         self.section = Section::Settings;
@@ -280,6 +300,7 @@ impl App {
                 self.overview = Some(*o);
             }
             Err(e) => {
+                self.unread_since = None;
                 let alone = matches!(self.service.daemon.kind(), Some(Kind::Program(_)));
                 if e == ApiError::Offline && alone && !std::mem::replace(&mut self.tried, true) {
                     self.start();
@@ -332,6 +353,7 @@ impl App {
                 _ => {}
             }
         }
+        self.ending = self.ending || self.session.ending(self.headless);
         self.renew();
         // Logo depois de ligar, o Agent leva alguns segundos para ler a conta.
         let waiting = self.overview.as_ref().is_some_and(|o| o.account.is_none());
@@ -415,7 +437,13 @@ impl App {
                 }
             }
             (None, Some(o)) if self.section == Section::Account => {
-                let out = self.account.show(ui, o.account.as_ref(), &self.service, &mut self.config);
+                let out = self.account.show(
+                    ui,
+                    o.account.as_ref(),
+                    o.account_stuck,
+                    &self.service,
+                    &mut self.config,
+                );
                 panel |= out.open_panel;
                 if out.save_config {
                     self.store.save(&self.config);
@@ -512,7 +540,7 @@ fn unavailable(
 
 impl Resident for App {
     fn closed(&self) -> Closed {
-        if self.hide && !self.quit && !self.renewing() { Closed::Hide } else { Closed::Quit }
+        if self.hide && !self.quit && !self.leaving() { Closed::Hide } else { Closed::Quit }
     }
 
     fn window_gone(&mut self) {
@@ -541,7 +569,7 @@ impl Resident for App {
         self.headless = true;
         let left = self.background(REFRESH_HIDDEN);
         self.hide = false;
-        if self.quit || self.renewing() {
+        if self.quit || self.leaving() {
             Headless::Quit
         } else if std::mem::take(&mut self.show) {
             // Dados frescos ao reabrir.
@@ -562,6 +590,7 @@ impl Resident for App {
         }
         self.store.save(&self.config);
         self.store.flush();
+        self.session.done();
     }
 }
 
@@ -625,7 +654,7 @@ impl eframe::App for Window {
             ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
-        let leave = app.quit || app.renewing();
+        let leave = app.quit || app.leaving();
         if close && !leave && app.config.close_to_tray && app.desktop.has_tray() {
             app.hide = true;
         } else if (leave || app.hide) && !close {

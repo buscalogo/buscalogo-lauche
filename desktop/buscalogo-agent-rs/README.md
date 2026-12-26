@@ -18,6 +18,13 @@ Se ninguém atende na API, a janela abre o Agent, como a Neutralino faz:
   e se "Sair" ainda para o Agent. Antes ela confere
   se o arquivo é mesmo esta janela e abre (`--ajuda`); se não, a antiga volta. Toda
   versão futura tem de aceitar os dois argumentos.
+- No Windows, quem fecha e reabre a janela é o instalador (Restart Manager): ela se
+  registra com os mesmos argumentos e sai sem parar o Agent quando ele pede. O
+  Windows só reabre programas abertos há mais de um minuto. Se a pessoa escolher não
+  fechar, a janela abre o programa novo quando nota a troca, como no Linux.
+- O `.exe` precisa da versão que o `build.rs` grava nele, maior a cada lançamento: o
+  MSI não troca um programa por outro de versão menor ou sem versão, e apaga o antigo.
+  A janela Neutralino tem a versão 0.1.0.0.
 
 ```sh
 cargo run --release                                  # usa http://127.0.0.1:9970
@@ -40,6 +47,7 @@ Os cenários estão no começo de `examples/servidor_simulado.rs`.
 - `src/service.rs`: threads que fazem as consultas, fora da interface.
 - `src/relaunch.rs`: a troca pela versão nova. `src/autostart.rs`: se o Agent abre
   sozinho de fato, pelos arquivos que o ambiente gráfico lê.
+- `src/session.rs`: no Windows, o pedido para fechar e o registro para reabrir.
 - `src/secret.rs`: senhas e cópia de segurança, apagadas da memória depois do uso.
 - `src/render.rs`: OpenGL no Linux, DirectX 12 no Windows (que o executa mesmo sem
   placa de vídeo, ao contrário do OpenGL).

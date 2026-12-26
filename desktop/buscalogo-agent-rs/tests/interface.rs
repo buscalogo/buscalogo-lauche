@@ -41,6 +41,7 @@ impl Tela {
             service,
             events,
             desktop: Desktop::default(),
+            session: Default::default(),
             relaunch: None,
         });
         let mut pronto = false;
@@ -891,6 +892,50 @@ fn conta_ainda_nao_lida_nunca_oferece_criar_outra() {
     for sabe_que_nao_sabe in [false, true] {
         conta_que_demora(sabe_que_nao_sabe);
     }
+}
+
+#[test]
+fn banco_que_nao_abre_tem_duas_saidas_e_nenhuma_cria_conta() {
+    let s = Servidor::novo();
+    {
+        let mut e = s.estado();
+        (e.sabe_que_nao_sabe, e.conta, e.banco) = (true, false, false);
+        let ocupado = r#"{"error":"o banco de dados já está sendo reparado; aguarde um pouco"}"#;
+        e.falhas = vec![("/api/couchdb/repair", 409, ocupado.into())];
+    }
+    let mut t = Tela::com(&s.url, |s| s.account_patience = Duration::from_millis(1500));
+    t.clica("Minha conta");
+    t.espera("Tentando de novo…");
+    assert!(!t.tem("Reparar"), "ainda é o tempo de uma partida normal");
+    t.clica("Reparar banco de dados");
+    t.espera("O Agent já está reparando");
+    for (codigo, corpo, frase) in [
+        (
+            401,
+            r#"{"error":"unauthorized: configure api.token ou faça login"}"#,
+            "não aceitou o pedido desta janela",
+        ),
+        (403, "Forbidden\n", "O reparo não funcionou."),
+        (
+            500,
+            r#"{"error":"CouchDB iniciou mas não respondeu em http://127.0.0.1:5984"}"#,
+            "O reparo não funcionou.",
+        ),
+    ] {
+        s.estado().falhas[0] = ("/api/couchdb/repair", codigo, corpo.into());
+        t.clica("Reparar banco de dados");
+        t.espera(frase);
+    }
+    assert!(!t.tem("Criar") && !t.tem("Entrar") && !t.tem("127.0.0.1:5984"));
+
+    // Recuperar sem o banco pede a confirmação de quem pode ter outra conta.
+    t.clica("Usar a cópia de segurança");
+    t.espera("Recuperar a conta");
+    t.clica("← Voltar");
+    s.estado().falhas.clear();
+    t.clica("Reparar banco de dados");
+    t.espera("Entrar na conta");
+    assert!(!t.tem("Reparar"));
 }
 
 fn conta_que_demora(sabe_que_nao_sabe: bool) {
