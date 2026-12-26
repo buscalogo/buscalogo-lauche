@@ -18,6 +18,9 @@ Se ninguém atende na API, a janela abre o Agent, como a Neutralino faz:
   e se "Sair" ainda para o Agent. Antes ela confere
   se o arquivo é mesmo esta janela e abre (`--ajuda`); se não, a antiga volta. Toda
   versão futura tem de aceitar os dois argumentos.
+- No Linux, um pacote instalado pelo terminal não reinicia o Agent. A janela aberta
+  se troca um minuto depois, e a nova, ao ver um Agent de versão menor que a dela
+  (`BUSCALOGO_VERSION`, que o `make` passa), pede uma vez que ele reinicie.
 - No Windows, quem fecha e reabre a janela é o instalador (Restart Manager): ela se
   registra com os mesmos argumentos e sai sem parar o Agent quando ele pede. O
   Windows só reabre programas abertos há mais de um minuto. Se a pessoa escolher não

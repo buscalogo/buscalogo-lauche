@@ -368,7 +368,7 @@ msi-stage: desktop-build-windows
 	@cp -f $(WIN_DIR)/trayIcon.png $(MSI_DIR)/
 	@cp -f $(WIN_DIR)/wintun.dll $(MSI_DIR)/
 	@echo ">> MSI stage: $(MSI_DIR)/"
-	@echo ">> No Windows: .\\packaging\\windows\\build.ps1$(if $(UI_SUFFIX), -Ui $(UI))"
+	@printf '%s\n' '>> No Windows: .\packaging\windows\build.ps1$(if $(UI_SUFFIX), -Ui $(UI))'
 
 msi:
 	@echo "O MSI é gerado no Windows com WiX Toolset v4/v5."
