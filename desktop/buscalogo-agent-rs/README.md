@@ -28,6 +28,18 @@ Os cenários estão no começo de `examples/servidor_simulado.rs`.
 - `src/ui/`: telas. `src/desktop.rs`: ícone perto do relógio.
 - `tests/`: cliente e interface contra o Agent simulado de `tests/apoio/`.
 
+## Conexões que saem desta janela
+
+Tudo passa pela API local do Agent, com uma exceção. Em "Meus domínios", para
+dizer se um site está no ar, a própria janela abre uma conexão TCP com o programa
+que o atende (no endereço que a pessoa escolheu, neste computador ou em outro da
+casa) e a fecha sem enviar nada. O painel HTML não faz essa conferência. O Agent
+tem uma parecida, `/api/site/proxy/testar`, mas só a aceita do site registro.bl.
+Sem ela, um programa fechado apareceria "No ar".
+
+"No ar" exige também que o Agent informe o HTTPS funcionando na porta dos sites.
+Não é um teste a partir de outro computador da rede.
+
 ## Conferir
 
 ```sh
