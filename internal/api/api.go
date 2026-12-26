@@ -1940,7 +1940,7 @@ func (s *Server) handleAutostartEnable(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "ativar autostart: %v", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": autostart.IsEnabled()})
 }
 
 func (s *Server) handleAutostartDisable(w http.ResponseWriter, r *http.Request) {
@@ -1948,7 +1948,7 @@ func (s *Server) handleAutostartDisable(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusInternalServerError, "desativar autostart: %v", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": false})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": autostart.IsEnabled()})
 }
 
 func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
