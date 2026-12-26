@@ -15,6 +15,6 @@ func mantemDono(anterior, novo string) {
 		return
 	}
 	if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) != os.Geteuid() {
-		_ = os.Chown(novo, int(st.Uid), int(st.Gid))
+		_ = os.Lchown(novo, int(st.Uid), int(st.Gid)) // não segue um atalho posto no lugar
 	}
 }
