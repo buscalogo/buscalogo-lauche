@@ -319,3 +319,120 @@ fn recupera_com_o_arquivo_solto_na_janela() {
     assert_eq!(s.mudancas().len(), 1);
     std::fs::remove_dir_all(pasta).unwrap();
 }
+
+#[test]
+fn sem_a_chave_oferece_a_copia_e_outra_conta() {
+    let s = Servidor::novo();
+    (s.estado().conta, s.estado().chave) = (false, Some("ausente"));
+    let mut t = Tela::nova(&s.url);
+    t.espera("Sem a chave");
+    t.clica("Meus domínios");
+    t.espera("Falta a chave da sua conta");
+    t.clica("Ir para Minha conta");
+    t.espera("A chave da sua conta não está neste computador");
+    t.clica("Usar a cópia de segurança");
+    t.espera("Recuperar a conta");
+    t.clica("← Voltar");
+
+    t.clica("Não tenho a cópia: criar outra conta");
+    t.espera("O que você perde");
+    t.escreve("Nome de usuário", "ana");
+    t.escreve("Senha nova", "senha-nova");
+    t.escreve("Repita a senha", "senha-nova");
+    t.clica("Criar outra conta");
+    // Enter no último campo também não basta.
+    t.0.key_press(egui::Key::Enter);
+    t.0.step();
+    assert!(!t.tem("O nome de usuário precisa"));
+    t.escreve("Para confirmar, escreva TROCAR", "troca");
+    t.clica("Criar outra conta");
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(s.mudancas().is_empty(), "a palavra ainda não está completa");
+    t.escreve("Para confirmar, escreva TROCAR", "r");
+    t.clica("Criar outra conta");
+    t.espera("Você entrou como ana");
+    let enviado = s.mudancas();
+    assert_eq!(enviado.len(), 1);
+    assert_eq!(enviado[0].corpo["substituir_conta"], true);
+}
+
+#[test]
+fn cada_problema_da_chave_tem_a_sua_explicacao() {
+    let s = Servidor::novo();
+    s.estado().conta = false;
+    let mut t = Tela::nova(&s.url);
+    t.clica("Entrar na conta");
+    for (chave, titulo) in [
+        ("danificada", "A chave da sua conta está danificada"),
+        ("outra", "A chave deste computador é de outra conta"),
+        ("ausente", "A chave da sua conta não está neste computador"),
+    ] {
+        s.estado().chave = Some(chave);
+        t.espera(titulo);
+        assert!(t.tem("Não tenho a cópia: criar outra conta"));
+    }
+    // A chave voltou enquanto a pessoa estava na tela de criar outra conta.
+    t.clica("Não tenho a cópia: criar outra conta");
+    t.espera("O que você perde");
+    s.estado().chave = Some("ok");
+    t.espera("Esqueceu a senha?");
+    assert!(!t.tem("criar outra conta") && !t.tem("O que você perde"));
+}
+
+#[test]
+fn entrada_recusada_pela_chave_leva_a_copia() {
+    // A versão 0.1.33 não informa a situação da chave, e a 0.1.34 pode
+    // percebê-la só na entrada.
+    let recusas = [
+        (None, 401, r#"{"error":"a chave deste computador não corresponde à conta"}"#),
+        (Some("ok"), 409, r#"{"error":"x","chave_ausente":true,"chave_danificada":false}"#),
+        (Some("ok"), 409, r#"{"error":"x","chave_ausente":true,"chave_danificada":true}"#),
+    ];
+    for (chave, codigo, corpo) in recusas {
+        let s = Servidor::novo();
+        (s.estado().conta, s.estado().chave) = (false, chave);
+        s.estado().falhas = vec![("/api/account/login", codigo, corpo.into())];
+        let mut t = Tela::nova(&s.url);
+        t.clica("Entrar na conta");
+        assert!(!t.tem("criar outra conta"));
+        t.escreve("Nome de usuário", "ana");
+        t.escreve("Senha", "senha-da-ana");
+        t.clica("Entrar na conta");
+        t.espera("com a cópia de segurança.");
+        assert!(!t.tem("criar outra conta"), "só com a chave perdida em /me");
+        t.clica("Usar a cópia de segurança");
+        t.espera("O nome do arquivo começa com buscalogo-backup");
+    }
+}
+
+#[test]
+fn senha_no_destino_nao_aparece_nem_e_copiada() {
+    for chave in [Some("ok"), None] {
+        let s = Servidor::novo();
+        s.estado().chave = chave;
+        s.estado().dominios.push(dominio("loja.bl", &[&format!("bl1 app AAAA {ENDERECO}")]));
+        s.estado().sites = vec![
+            json!({ "host": "loja.bl", "type": "proxy", "upstream": "http://ana:segredo@127.0.0.1:1", "enabled": true }),
+        ];
+        let mut t = Tela::nova(&s.url);
+        t.espera("Tudo funcionando");
+        t.clica("Meus domínios");
+        t.clica("Configurar");
+        t.espera("Abre o programa da porta 1 deste computador");
+        // O primeiro "Mudar" é o do próprio domínio.
+        t.0.get_all_by_role_and_label(egui::accesskit::Role::Button, "Mudar").next().unwrap().click();
+        t.0.step();
+        t.espera("O programa atual usa uma senha");
+        t.clica("Salvar");
+        t.espera("Escreva a porta do programa");
+        let tela = format!("{:?}", t.0.root());
+        assert!(!tela.contains("segredo") && !tela.contains("***"));
+        t.clica("Cancelar");
+        t.clica("Criar outro endereço em loja.bl");
+        t.espera("Novo endereço");
+        // Só a versão nova esconde a senha; na antiga a cópia ainda funciona.
+        assert_eq!(t.tem("Para abrir o mesmo que loja.bl, use o painel completo"), chave.is_some());
+        assert_eq!(t.tem("O mesmo que outro endereço"), chave.is_none());
+        assert!(s.mudancas().is_empty());
+    }
+}

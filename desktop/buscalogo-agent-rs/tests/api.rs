@@ -7,7 +7,7 @@ use std::net::TcpListener;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
-use buscalogo_agent_ui::api::models::Availability;
+use buscalogo_agent_ui::api::models::{Availability, KeyState};
 use buscalogo_agent_ui::api::{ApiError, Client};
 use buscalogo_agent_ui::domains::Choice;
 use buscalogo_agent_ui::secret::Backup;
@@ -243,12 +243,111 @@ fn cria_entra_e_sai_da_conta() {
 #[test]
 fn nao_cria_conta_por_cima_de_outra() {
     let s = Servidor::novo();
-    for aberta in [true, false] {
-        s.estado().conta = aberta;
+    for (aberta, chave) in [(true, None), (false, None), (false, Some("ok")), (false, Some("ausente"))] {
+        (s.estado().conta, s.estado().chave) = (aberta, chave);
         let erro = cliente(&s).create_account("bia", &"senha-da-bia".into()).unwrap_err();
-        assert_eq!(erro.to_string(), "Este computador já tem uma conta. Entre nela.");
+        assert!(erro.to_string().starts_with("Este computador já tem uma conta."), "{erro}");
     }
     assert!(s.mudancas().is_empty());
+
+    // Uma chave sem cadastro só é percebida pelo Agent, que recusa.
+    s.estado().cadastro = None;
+    let recusa = r#"{"ok":false,"error":"x","conta_existente":true}"#;
+    s.estado().falhas = vec![("/api/account/register", 409, recusa.into())];
+    let erro = cliente(&s).create_account("bia", &"senha-da-bia".into()).unwrap_err();
+    assert!(erro.to_string().starts_with("Este computador já tem uma conta."), "{erro}");
+    assert_eq!(s.mudancas()[0].corpo, json!({ "username": "bia", "password": "senha-da-bia" }));
+}
+
+#[test]
+fn entende_a_situacao_da_chave() {
+    let s = Servidor::novo();
+    let c = cliente(&s);
+    assert_eq!(c.account().unwrap().key, KeyState::Good);
+    s.estado().conta = false;
+    for (chave, esperado, entrada) in [
+        (Some("ok"), KeyState::Good, None),
+        (Some("ausente"), KeyState::Missing, Some(KeyState::Missing)),
+        (Some("danificada"), KeyState::Damaged, Some(KeyState::Damaged)),
+        (Some("outra"), KeyState::Foreign, Some(KeyState::Foreign)),
+        (Some("novidade"), KeyState::Unknown, None),
+        (None, KeyState::Unknown, None),
+    ] {
+        (s.estado().conta, s.estado().chave) = (false, chave);
+        let conta = c.account().unwrap();
+        assert!(conta.has_account && conta.key == esperado, "{chave:?}");
+        assert_eq!(conta.key.lost(), entrada.is_some());
+        let erro = c.sign_in("ana", &"senha-da-ana".into()).err();
+        assert_eq!(erro, entrada.map(ApiError::KeyLost), "{chave:?}");
+    }
+    // Um valor fora do formato não esconde a conta.
+    for valor in ["null", "7", "{}"] {
+        let texto = format!(r#"{{"has_account":true,"chave":{valor}}}"#);
+        s.estado().falhas = vec![("/api/account/me", 200, texto)];
+        let conta = c.account().unwrap();
+        assert!(conta.has_account && conta.key == KeyState::Unknown);
+    }
+    // O texto da versão 0.1.33 para a chave de outra conta.
+    let texto = r#"{"error":"a chave deste computador não corresponde à conta"}"#;
+    s.estado().falhas = vec![("/api/account/login", 401, texto.into())];
+    let erro = c.sign_in("ana", &"x".into()).unwrap_err();
+    assert_eq!(erro, ApiError::KeyLost(KeyState::Foreign));
+}
+
+#[test]
+fn so_troca_a_conta_que_perdeu_a_chave() {
+    let s = Servidor::novo();
+    let c = cliente(&s);
+    s.estado().conta = false;
+    for chave in [None, Some("ok"), Some("novidade")] {
+        s.estado().chave = chave;
+        assert!(c.replace_account("ana", &"senha-nova".into()).is_err(), "{chave:?}");
+    }
+    assert!(s.mudancas().is_empty());
+    for chave in ["ausente", "danificada", "outra"] {
+        (s.estado().conta, s.estado().chave) = (false, Some(chave));
+        let conta = c.replace_account("ana", &"senha-nova".into()).unwrap();
+        assert!(conta.logged_in && conta.key == KeyState::Good);
+        let enviado = s.mudancas().pop().unwrap();
+        assert_eq!(
+            enviado.corpo,
+            json!({ "username": "ana", "password": "senha-nova", "substituir_conta": true })
+        );
+    }
+}
+
+#[test]
+fn sem_a_chave_recuperar_nao_pede_para_aceitar_perdas() {
+    let s = Servidor::novo();
+    for (chave, livre) in [("ausente", true), ("danificada", true), ("outra", false)] {
+        (s.estado().conta, s.estado().chave) = (false, Some(chave));
+        let resultado = cliente(&s).restore(&copia("ana"), &"senha-nova".into(), false);
+        assert_eq!(resultado.is_ok(), livre, "{chave}");
+    }
+}
+
+#[test]
+fn senha_do_destino_fica_no_agent() {
+    const REAL: &str = "http://ana:senha-guardada@192.168.0.40:8080";
+    let s = Servidor::novo();
+    s.estado().dominios.push(dominio("loja.bl", &[]));
+    s.estado().sites = vec![json!({ "host": "loja.bl", "type": "proxy", "upstream": REAL, "enabled": true })];
+    let (servico, rx) = servico(&s.url);
+    servico.portfolio();
+    let Event::Portfolio(Ok(p)) = espera(&rx) else { panic!() };
+    assert!(!format!("{p:?}").contains("senha-guardada"));
+
+    // Desligar devolve a máscara, e o Agent mantém a senha.
+    servico.save(p.switch("loja.bl", false), String::new());
+    assert!(matches!(espera(&rx), Event::Saved(Ok(_))));
+    assert_eq!(s.estado().sites[0]["upstream"], REAL);
+    assert_eq!(s.estado().sites[0]["enabled"], false);
+
+    // O destino mudou em outro lugar: a recusa chega em linguagem comum.
+    s.estado().sites[0]["upstream"] = json!("http://ana:outra@192.168.0.41:8080");
+    servico.save(p.switch("loja.bl", true), String::new());
+    let Event::Saved(Err(e)) = espera(&rx) else { panic!() };
+    assert!(e.contains("painel completo") && !e.contains("***"), "{e}");
 }
 
 #[test]

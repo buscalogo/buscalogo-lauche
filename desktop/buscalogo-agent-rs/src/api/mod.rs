@@ -16,7 +16,7 @@ use ureq::http::{Response, Uri};
 use zeroize::Zeroizing;
 
 use models::{
-    Account, AccountReply, Availability, Certificate, DomainRecord, LookupReply, Mesh, MeshReply,
+    Account, AccountReply, Availability, Certificate, DomainRecord, KeyState, LookupReply, Mesh, MeshReply,
     RegisterReply, RegistryList, SiteEntry, SiteList, Status, Update,
 };
 
@@ -29,6 +29,8 @@ const MAX_BODY: u64 = 32 * 1024 * 1024;
 /// Cookie da sessão da conta.
 const SESSION_COOKIE: &str = "bl_account_session";
 
+const HAS_ACCOUNT: &str =
+    "Este computador já tem uma conta. Entre nela ou recupere-a com a cópia de segurança.";
 const GENERIC: &str = "O Agent não conseguiu concluir o pedido. Tente de novo.";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -45,6 +47,8 @@ pub enum ApiError {
     LoginRequired,
     /// O domínio mudou depois de ter sido carregado.
     Changed,
+    /// Não dá para entrar na conta com a chave deste computador.
+    KeyLost(KeyState),
 }
 
 impl fmt::Display for ApiError {
@@ -60,6 +64,15 @@ impl fmt::Display for ApiError {
             }
             Self::LoginRequired => "Entre em Minha conta e tente de novo.",
             Self::Changed => "Este domínio mudou em outro lugar. Confira e salve de novo.",
+            Self::KeyLost(KeyState::Damaged) => {
+                "A chave desta conta está danificada neste computador. Recupere a conta com a cópia de segurança."
+            }
+            Self::KeyLost(KeyState::Foreign) => {
+                "A chave guardada neste computador é de outra conta. Recupere a sua com a cópia de segurança."
+            }
+            Self::KeyLost(_) => {
+                "A chave desta conta não está neste computador. Recupere a conta com a cópia de segurança."
+            }
         })
     }
 }
@@ -82,15 +95,17 @@ type Result<T> = std::result::Result<T, ApiError>;
 /// Traduz a explicação do Agent. O que tiver cara de mensagem técnica vira
 /// uma frase genérica; o original vai para o terminal.
 fn explain(code: u16, raw: &str) -> ApiError {
-    const KNOWN: [(&str, &str); 14] = [
+    const KNOWN: [(&str, &str); 16] = [
         ("usuário ou senha inválidos", "O usuário ou a senha não conferem."),
-        (
-            "não corresponde à conta",
-            "A chave guardada neste computador é de outra conta. Recupere a sua com a cópia de segurança.",
-        ),
         ("username já está em uso", "Esse nome de usuário já existe neste computador."),
         ("backup inválido", "Esse arquivo não é uma cópia de segurança do BuscaLogo Agent."),
         ("privateKey inválida", "Esse arquivo está danificado. Tente outra cópia."),
+        ("a chave dentro deste backup está danificada", "Esse arquivo está danificado. Tente outra cópia."),
+        ("não é a da conta indicada", "A chave desse arquivo não é da conta dele. Tente outra cópia."),
+        (
+            "a senha dele está escondida",
+            "O programa deste endereço usa uma senha que esta janela não mostra. Faça a mudança no painel completo, escrevendo a senha de novo.",
+        ),
         ("já registrado", "Esse nome já tem dono."),
         ("não é o dono", "Esse domínio não é seu."),
         ("rate limit", "Você já registrou muitos nomes na última hora. Espere um pouco e tente de novo."),
@@ -106,6 +121,10 @@ fn explain(code: u16, raw: &str) -> ApiError {
     let raw = raw.trim();
     if raw.contains("nonce inválido") {
         return ApiError::Changed;
+    }
+    // O primeiro texto é o das versões até a 0.1.33.
+    if raw.contains("não corresponde à conta") || raw.contains("neste computador é de outra conta") {
+        return ApiError::KeyLost(KeyState::Foreign);
     }
     // Antes do 401, que também é a resposta a uma senha errada.
     if let Some((_, text)) = KNOWN.iter().find(|(part, _)| raw.contains(part)) {
@@ -203,6 +222,14 @@ impl Client {
         let body = Zeroizing::new(response.body_mut().with_config().limit(MAX_BODY).read_to_vec()?);
         if !(200..300).contains(&code) {
             let error = serde_json::from_slice::<Value>(&body).ok();
+            let flag = |name: &str| error.as_ref().is_some_and(|v| v[name] == true);
+            if flag("chave_ausente") {
+                let damaged = flag("chave_danificada");
+                return Err(ApiError::KeyLost(if damaged { KeyState::Damaged } else { KeyState::Missing }));
+            }
+            if flag("conta_existente") {
+                return Err(ApiError::Refused(HAS_ACCOUNT.into()));
+            }
             let text = error.as_ref().and_then(|v| v["error"].as_str()).unwrap_or_default();
             return Err(explain(code, text));
         }
@@ -297,21 +324,34 @@ impl Client {
 
     /// Cria a conta deste computador e entra nela.
     ///
-    /// O Agent grava a chave nova por cima da que existir, e os domínios da
-    /// conta antiga ficariam sem dono: com uma conta aqui, nada é enviado.
+    /// Até a versão 0.1.33 o Agent grava a chave nova por cima da que existir,
+    /// e os domínios da conta antiga ficariam sem dono: com uma conta aqui,
+    /// nada é enviado.
     pub fn create_account(&self, username: &str, password: &Password) -> Result<Account> {
         let now = self.account()?;
         if now.account_disabled {
             return Err(ApiError::Refused("As contas não estão disponíveis neste programa.".into()));
         }
         if now.has_account || now.logged_in {
-            return Err(ApiError::Refused("Este computador já tem uma conta. Entre nela.".into()));
+            return Err(ApiError::Refused(HAS_ACCOUNT.into()));
         }
-        self.post_secret("/api/account/register", &credentials(username, password))
+        self.post_secret("/api/account/register", &credentials(username, password, false))
+    }
+
+    /// Cria outra conta no lugar da que perdeu a chave. A pessoa já aceitou
+    /// ficar sem os domínios da anterior.
+    pub fn replace_account(&self, username: &str, password: &Password) -> Result<Account> {
+        // A cópia de segurança pode ter sido recuperada por outra janela.
+        if !self.account()?.key.lost() {
+            return Err(ApiError::Refused(
+                "Nada foi mudado: a conta deste computador não está sem a chave. Entre nela.".into(),
+            ));
+        }
+        self.post_secret("/api/account/register", &credentials(username, password, true))
     }
 
     pub fn sign_in(&self, username: &str, password: &Password) -> Result<Account> {
-        self.post_secret("/api/account/login", &credentials(username, password))
+        self.post_secret("/api/account/login", &credentials(username, password, false))
     }
 
     pub fn sign_out(&self) -> Result<Account> {
@@ -328,7 +368,7 @@ impl Client {
         if let Some(problem) = password.problem() {
             return Err(ApiError::Refused(problem.into()));
         }
-        if self.account()?.has_account && !replace {
+        if self.account()?.replaceable() && !replace {
             return Err(ApiError::Refused("Confirme a troca da conta deste computador.".into()));
         }
         let mut body = Zeroizing::new(Vec::with_capacity(backup.json().len() + 1024));
@@ -399,13 +439,17 @@ impl Client {
     }
 }
 
-fn credentials(username: &str, password: &Password) -> Zeroizing<Vec<u8>> {
+/// `replace`: criar a conta no lugar da que está neste computador.
+fn credentials(username: &str, password: &Password, replace: bool) -> Zeroizing<Vec<u8>> {
     // Com folga: ao crescer, o vetor deixaria cópias da senha para trás.
     let mut body = Zeroizing::new(Vec::with_capacity(username.len() * 6 + 1024));
     body.extend_from_slice(b"{\"username\":");
     write_json(&mut body, username);
     body.extend_from_slice(b",\"password\":");
     write_json(&mut body, password.get());
+    if replace {
+        body.extend_from_slice(b",\"substituir_conta\":true");
+    }
     body.push(b'}');
     body
 }

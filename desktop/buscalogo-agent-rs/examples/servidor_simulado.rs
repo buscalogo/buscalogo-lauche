@@ -2,7 +2,8 @@
 //!
 //! `cargo run --example servidor_simulado -- 19970 [cenario]`
 //! Cenários: normal, vazio, muitos, sem-conta, conta-fechada, leve,
-//! desconectado, sem-dns, lento, atualizacao.
+//! desconectado, sem-dns, lento, atualizacao, chave-ausente, chave-danificada,
+//! chave-outra, chave-recusada (só ao entrar), senha-no-destino, versao-antiga (sem os campos da 0.1.34).
 
 #[path = "../tests/apoio/servidor.rs"]
 mod servidor;
@@ -53,6 +54,20 @@ fn main() {
             }
             "sem-conta" => (e.conta, e.cadastro) = (false, None),
             "conta-fechada" => e.conta = false,
+            "chave-ausente" => (e.conta, e.chave) = (false, Some("ausente")),
+            "chave-danificada" => (e.conta, e.chave) = (false, Some("danificada")),
+            "chave-outra" => (e.conta, e.chave) = (false, Some("outra")),
+            "chave-recusada" => {
+                e.conta = false;
+                let recusa = r#"{"error":"x","chave_ausente":true,"chave_danificada":false}"#;
+                e.falhas = vec![("/api/account/login", 409, recusa.into())];
+            }
+            "senha-no-destino" => {
+                let destino = "http://ana:senha-de-exemplo@192.168.0.40:8080";
+                e.sites[0]["upstream"] = json!(destino);
+                e.sites[1]["upstream"] = json!(destino);
+            }
+            "versao-antiga" => (e.conta, e.chave) = (false, None),
             "leve" => e.cliente_leve = true,
             "desconectado" => e.conectado = false,
             "sem-dns" => e.dns = false,

@@ -32,6 +32,9 @@ pub struct Estado {
     pub conta: bool,
     /// A conta deste computador: usuário e senha.
     pub cadastro: Option<(String, String)>,
+    /// O que o Agent diz da chave de uma conta fechada. `None` imita a versão
+    /// 0.1.33: sem o campo, sem recusas e com as senhas à vista.
+    pub chave: Option<&'static str>,
     pub cliente_leve: bool,
     pub atualizacao: bool,
     /// Responde este erro (código e corpo) às rotas que começam com o texto.
@@ -70,6 +73,7 @@ impl Servidor {
             dns: true,
             conta: true,
             cadastro: Some(("ana".into(), "senha-da-ana".into())),
+            chave: Some("ok"),
             cliente_leve: false,
             atualizacao: false,
             falhas: Vec::new(),
@@ -156,10 +160,34 @@ fn erro(codigo: u16, texto: &str) -> (u16, Value) {
 fn conta(e: &Estado) -> Value {
     let nome = e.cadastro.as_ref().map(|c| c.0.as_str()).unwrap_or_default();
     let usuario = json!({ "username": nome, "displayName": nome, "publicKey": "4d616e" });
-    json!({
+    let mut me = json!({
         "ok": true, "has_account": e.cadastro.is_some(), "logged_in": e.conta,
         "user": if e.conta { usuario } else { Value::Null },
-    })
+    });
+    if let Some(chave) = e.chave.filter(|_| e.cadastro.is_some()) {
+        me["chave"] = json!(if e.conta { "ok" } else { chave });
+    }
+    me
+}
+
+/// `http://ana:segredo@casa` vira `http://ana:***@casa`.
+fn mascara(destino: &str) -> String {
+    let partes = destino.split_once("://").and_then(|(esquema, resto)| {
+        let (login, casa) = resto.split_once('@')?;
+        Some(format!("{esquema}://{}:***@{casa}", login.split_once(':')?.0))
+    });
+    partes.unwrap_or_else(|| destino.to_owned())
+}
+
+/// Os sites como as rotas de leitura os mostram.
+fn sites(e: &Estado) -> Vec<Value> {
+    let mut sites = e.sites.clone();
+    for s in sites.iter_mut().filter(|_| e.chave.is_some()) {
+        if let Some(destino) = s["upstream"].as_str() {
+            s["upstream"] = json!(mascara(destino));
+        }
+    }
+    sites
 }
 
 fn responder(e: &mut Estado, p: &Pedido) -> (u16, Value) {
@@ -178,7 +206,7 @@ fn responder(e: &mut Estado, p: &Pedido) -> (u16, Value) {
                 "config": {
                     "api": { "listen": "127.0.0.1:9970" }, "web": { "port": 80, "tls": { "port": 443 } },
                     "couchdb": { "port": 5984, "admin_password": "nao-deve-ser-lida" },
-                    "registry": { "listen_port": 0 }, "sites": e.sites,
+                    "registry": { "listen_port": 0 }, "sites": sites(e),
                 },
             }),
         ),
@@ -206,13 +234,36 @@ fn responder(e: &mut Estado, p: &Pedido) -> (u16, Value) {
                     Some((u, s)) if *u == usuario && *s == senha => {}
                     _ => return erro(401, "usuário ou senha inválidos"),
                 }
+                match e.chave {
+                    Some(chave @ ("ausente" | "danificada")) => {
+                        let texto =
+                            "a chave desta conta não está neste computador; restaure o backup da conta";
+                        return (
+                            409,
+                            json!({ "error": texto, "chave_ausente": true, "chave_danificada": chave == "danificada" }),
+                        );
+                    }
+                    Some("outra") => {
+                        return erro(
+                            401,
+                            "a chave guardada neste computador é de outra conta; para entrar com esta, restaure o backup dela",
+                        );
+                    }
+                    _ => {}
+                }
             } else if caminho.ends_with("import") {
                 e.cadastro = Some((texto(&p.corpo["backup"]["user"]["username"]), senha));
             } else {
-                // Como o de verdade: aceita e troca a chave de quem já estava.
+                let existe = e.chave.is_some() && e.cadastro.is_some();
+                if existe && p.corpo["substituir_conta"] != true {
+                    let texto = "este computador já tem uma conta";
+                    return (409, json!({ "ok": false, "error": texto, "conta_existente": true }));
+                }
+                // A versão 0.1.33 troca a chave de quem já estava sem perguntar.
                 e.cadastro = Some((usuario, senha));
             }
             e.conta = true;
+            e.chave = e.chave.map(|_| "ok");
             (200, json!({ "ok": true, "me": conta(e) }))
         }
         ("GET", "/api/update/status") => {
@@ -221,7 +272,7 @@ fn responder(e: &mut Estado, p: &Pedido) -> (u16, Value) {
         }
         ("GET", "/api/ca/status") => (200, json!({ "leaf_ca_signed": true, "leaf_dns": e.certificado })),
         ("GET", "/api/sites") => {
-            (200, json!({ "sites": if e.sites.is_empty() { Value::Null } else { json!(e.sites) } }))
+            (200, json!({ "sites": if e.sites.is_empty() { Value::Null } else { json!(sites(e)) } }))
         }
         ("GET", "/api/registry") => (200, json!({ "ok": true, "domains": e.dominios })),
         ("GET", _) if caminho.starts_with("/api/dominios/consulta?nome=") => {
@@ -259,8 +310,22 @@ fn responder(e: &mut Estado, p: &Pedido) -> (u16, Value) {
             (200, json!({ "ok": true, "record": d }))
         }
         ("POST", "/api/sites") => {
-            e.sites.retain(|s| s["host"] != p.corpo["host"]);
-            e.sites.push(p.corpo.clone());
+            let mut novo = p.corpo.clone();
+            let destino = novo["upstream"].as_str().unwrap_or_default().to_owned();
+            if e.chave.is_some() {
+                let guardado = e.sites.iter().find(|s| s["host"] == novo["host"]);
+                let guardado = guardado.and_then(|s| s["upstream"].as_str()).unwrap_or_default();
+                if mascara(guardado) == destino {
+                    novo["upstream"] = json!(guardado);
+                } else if destino.contains(":***@") {
+                    return erro(
+                        400,
+                        "o endereço mudou e a senha dele está escondida (***); escreva a senha de novo",
+                    );
+                }
+            }
+            e.sites.retain(|s| s["host"] != novo["host"]);
+            e.sites.push(novo);
             (200, json!({ "ok": true }))
         }
         ("DELETE", _) if caminho.starts_with("/api/sites/") => {

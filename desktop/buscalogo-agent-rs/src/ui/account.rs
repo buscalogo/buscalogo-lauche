@@ -8,12 +8,15 @@ use fastframe_ui::{Alert, Button, GroupBox, Input, Label, TextRole, Toggle};
 
 use super::widgets::{Tone, hint, muted, open, page, state};
 use crate::api::ApiError;
-use crate::api::models::Account;
+use crate::api::models::{Account, KeyState};
 use crate::config::Config;
 use crate::secret::{Backup, PASSWORD_MAX, Password};
 use crate::service::{AccountChange, Service};
 
 const FIELD: f32 = 320.0;
+/// O que a pessoa escreve para trocar uma conta sem chave por outra.
+const WORD: &str = "TROCAR";
+const RESTORE: &str = "Usar a cópia de segurança";
 
 #[derive(Default)]
 pub struct AccountView {
@@ -24,6 +27,12 @@ pub struct AccountView {
     reveal: bool,
     /// Recuperar pela cópia de segurança, em vez de entrar ou criar.
     restoring: bool,
+    /// Criar outra conta no lugar da que perdeu a chave.
+    starting_over: bool,
+    /// A palavra que confirma a troca da conta.
+    word: String,
+    /// O Agent recusou a entrada por causa da chave: a saída é a cópia.
+    key_refused: bool,
     backup: Option<Backup>,
     /// A pessoa aceitou trocar a conta deste computador.
     replace: bool,
@@ -57,7 +66,10 @@ impl AccountView {
     pub fn changed(&mut self, change: AccountChange, result: &Result<Account, ApiError>) {
         self.busy = false;
         match result {
-            Err(e) => self.error = Some(e.to_string()),
+            Err(e) => {
+                self.key_refused = matches!(e, ApiError::KeyLost(_));
+                self.error = Some(e.to_string());
+            }
             Ok(_) => {
                 self.forget(None);
                 self.done = match change {
@@ -125,7 +137,10 @@ impl AccountView {
                     out.open_panel = ui.add(Button::primary("Abrir o painel completo")).clicked();
                 }
                 Some(a) if a.logged_in => self.signed_in(ui, a, service, config, &mut out),
-                Some(a) if self.restoring => self.restore(ui, a.has_account, service),
+                Some(a) if self.restoring => self.restore(ui, a, service),
+                // Só com a chave perdida, mesmo que a pessoa já estivesse na tela.
+                Some(a) if a.key.lost() && self.starting_over => self.start_over(ui, service),
+                Some(a) if a.key.lost() => self.key_lost(ui, a.key),
                 Some(a) if a.has_account => self.sign_in(ui, service),
                 Some(_) => self.create(ui, service),
             }
@@ -187,6 +202,7 @@ impl AccountView {
         self.reveal = false;
         self.busy = true;
         self.error = None;
+        self.key_refused = false;
         self.done = None;
         ui.ctx().data_mut(|d| d.remove_by_type::<TextEditState>());
         password
@@ -219,7 +235,7 @@ impl AccountView {
         ui.add_space(10.0);
         ui.add(Label::new("Já tem uma conta em outro computador?").font(TextRole::Headline));
         hint(ui, "Traga a conta e os domínios com o arquivo da cópia de segurança.");
-        self.restore_button(ui, "Usar a cópia de segurança");
+        self.restore_button(ui, Button::new(RESTORE));
     }
 
     fn sign_in(&mut self, ui: &mut Ui, service: &Service) {
@@ -233,8 +249,17 @@ impl AccountView {
             let enter = Self::password(ui, "Senha", &mut self.password, self.reveal, self.busy);
             ui.add(Toggle::new(&mut self.reveal, "Mostrar a senha"));
             self.problem(ui);
+            // A senha pode estar certa: o caminho é a cópia, não tentar de novo.
+            if self.key_refused {
+                self.restore_button(ui, Button::primary(RESTORE));
+            }
             ui.add_space(4.0);
-            let button = Button::primary("Entrar na conta").loading(self.busy).disabled(self.busy);
+            let button = if self.key_refused {
+                Button::new("Entrar na conta")
+            } else {
+                Button::primary("Entrar na conta")
+            };
+            let button = button.loading(self.busy).disabled(self.busy);
             send = (ui.add(button).clicked() || enter) && !self.busy;
         });
         if send {
@@ -245,20 +270,98 @@ impl AccountView {
                 service.sign_in(username, self.send(ui));
             }
         }
+        if self.key_refused {
+            return;
+        }
         ui.add_space(10.0);
         ui.add(Label::new("Esqueceu a senha?").font(TextRole::Headline));
         hint(ui, "Com o arquivo da cópia de segurança você escolhe uma senha nova.");
-        self.restore_button(ui, "Usar a cópia de segurança");
+        self.restore_button(ui, Button::new(RESTORE));
     }
 
-    fn restore_button(&mut self, ui: &mut Ui, label: &str) {
-        if ui.add(Button::new(label).disabled(self.busy)).clicked() {
+    /// A conta existe, mas não abre com o que está neste computador.
+    fn key_lost(&mut self, ui: &mut Ui, key: KeyState) {
+        let title = match key {
+            KeyState::Damaged => "A chave da sua conta está danificada",
+            KeyState::Foreign => "A chave deste computador é de outra conta",
+            _ => "A chave da sua conta não está neste computador",
+        };
+        GroupBox::new().fill().show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.add(Label::new(title).font(TextRole::Title3));
+            muted(
+                ui,
+                "A chave prova que os domínios são seus. Sem a chave certa não dá para entrar, nem com a senha. \
+                 Seus domínios continuam registrados: para voltar a usá-los, recupere a conta com o arquivo da \
+                 cópia de segurança.",
+            );
+            hint(ui, "O nome dele começa com buscalogo-backup. Procure em Downloads e nos seus pen drives.");
+            ui.add_space(4.0);
+            self.restore_button(ui, Button::primary(RESTORE));
+        });
+        ui.add_space(10.0);
+        ui.add(Label::new("Não tem a cópia de segurança?").font(TextRole::Headline));
+        hint(ui, "Você pode criar outra conta, mas ela não recebe os domínios da anterior.");
+        if ui.add(Button::new("Não tenho a cópia: criar outra conta").disabled(self.busy)).clicked() {
+            self.forget(Some(ui.ctx()));
+            self.starting_over = true;
+        }
+    }
+
+    fn start_over(&mut self, ui: &mut Ui, service: &Service) {
+        if ui.add(Button::ghost("← Voltar").small().disabled(self.busy)).clicked() {
+            self.forget(Some(ui.ctx()));
+            return;
+        }
+        let mut send = false;
+        GroupBox::new().fill().show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.add(Label::new("Criar outra conta").font(TextRole::Title3));
+            ui.add(
+                Alert::warning(
+                    "Os domínios da conta anterior ficam sem dono neste computador. A conta nova não consegue \
+                     mudá-los nem transferi-los, e os sites deles podem parar de abrir. Eles só voltam com a \
+                     cópia de segurança da conta anterior.",
+                )
+                .title("O que você perde"),
+            );
+            ui.add_space(4.0);
+            self.username(ui);
+            hint(ui, "Pode ser o mesmo de antes.");
+            self.new_password(ui);
+            ui.add_space(4.0);
+            let label = format!("Para confirmar, escreva {WORD}");
+            ui.add(Label::new(label.as_str()));
+            let input = Input::new(&mut self.word).id_salt("palavra").accessibility_label(label);
+            ui.add(input.char_limit(20).width(FIELD).disabled(self.busy));
+            self.problem(ui);
+            ui.add_space(4.0);
+            // Enter não envia: a troca pede o clique, depois da palavra.
+            let ready = self.word.trim().to_uppercase() == WORD && !self.busy;
+            let button = Button::destructive("Criar outra conta").loading(self.busy).disabled(!ready);
+            send = ui.add(button).clicked() && ready;
+        });
+        if send {
+            let username = self.username.trim().to_lowercase();
+            match username_problem(&username).or_else(|| self.new_password_problem()) {
+                Some(problem) => self.error = Some(problem.to_owned()),
+                None => {
+                    self.word.clear();
+                    service.replace_account(username, self.send(ui));
+                }
+            }
+        }
+    }
+
+    fn restore_button(&mut self, ui: &mut Ui, button: Button) {
+        if ui.add(button.disabled(self.busy)).clicked() {
             self.forget(Some(ui.ctx()));
             self.restoring = true;
         }
     }
 
-    fn restore(&mut self, ui: &mut Ui, has_account: bool, service: &Service) {
+    fn restore(&mut self, ui: &mut Ui, account: &Account, service: &Service) {
+        let replaces = account.replaceable();
         // Também dá para soltar o arquivo na janela.
         let dropped = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
         if let Some(path) = dropped.filter(|_| !self.busy) {
@@ -292,7 +395,7 @@ impl AccountView {
             let mut enter = false;
             if self.backup.is_some() {
                 enter = self.new_password(ui);
-                if has_account {
+                if replaces {
                     ui.add_space(4.0);
                     ui.add(Alert::warning(
                         "Este computador já tem uma conta. Se a do arquivo for outra, a que está aqui \
@@ -304,7 +407,7 @@ impl AccountView {
             }
             self.problem(ui);
             ui.add_space(4.0);
-            let ready = self.backup.is_some() && (self.replace || !has_account) && !self.busy;
+            let ready = self.backup.is_some() && (self.replace || !replaces) && !self.busy;
             let button = Button::primary("Recuperar a conta").loading(self.busy).disabled(!ready);
             send = (ui.add(button).clicked() || enter) && ready;
         });

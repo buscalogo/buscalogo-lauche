@@ -117,6 +117,9 @@ fn facts(o: &Overview, config: &Config) -> [Fact; 4] {
         Some(a) if a.logged_in => {
             (Tone::Good, a.user.username.clone(), "A chave dos seus domínios está neste computador")
         }
+        Some(a) if a.key.lost() => {
+            (Tone::Bad, "Sem a chave".to_owned(), "Para voltar a usá-la, recupere a conta em Minha conta")
+        }
         Some(a) if a.has_account => {
             (Tone::Attention, "Conta fechada".to_owned(), "Entre nela para usar seus domínios")
         }
@@ -184,7 +187,11 @@ pub fn show(ui: &mut Ui, o: &Overview, picture: &TextureHandle, tray: bool, conf
         });
         if let Some(a) = o.account.as_ref().filter(|a| !a.logged_in && !a.account_disabled) {
             ui.add_space(4.0);
-            let label = if a.has_account { "Entrar na conta" } else { "Criar minha conta" };
+            let label = match a {
+                a if a.key.lost() => "Recuperar a conta",
+                a if a.has_account => "Entrar na conta",
+                _ => "Criar minha conta",
+            };
             out.open_account = ui.add(Button::primary(label)).clicked();
         }
         if summary.tone != Tone::Good {

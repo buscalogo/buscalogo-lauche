@@ -274,8 +274,9 @@ impl App {
                     self.store.save(&self.config);
                 }
             }
-            (None, Some(_)) => {
-                let leave = self.domains.show(ui, &self.service);
+            (None, Some(o)) => {
+                let key_lost = o.account.as_ref().is_some_and(|a| a.key.lost());
+                let leave = self.domains.show(ui, key_lost, &self.service);
                 panel |= leave.panel;
                 next = leave.account.then_some(Section::Account);
             }

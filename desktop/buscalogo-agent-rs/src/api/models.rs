@@ -144,8 +144,49 @@ pub struct Account {
     pub logged_in: bool,
     /// O cliente leve não tem conta.
     pub account_disabled: bool,
+    #[serde(rename = "chave", deserialize_with = "key_state")]
+    pub key: KeyState,
     #[serde(deserialize_with = "nullable")]
     pub user: User,
+}
+
+impl Account {
+    /// Recuperar outra conta aqui tiraria do lugar uma chave que serve para
+    /// alguma coisa? Sem chave, ou com ela danificada, não há o que perder.
+    pub fn replaceable(&self) -> bool {
+        self.has_account && !matches!(self.key, KeyState::Missing | KeyState::Damaged)
+    }
+}
+
+/// A chave da conta neste computador.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeyState {
+    /// O Agent não disse: até a versão 0.1.33 ele não informa.
+    #[default]
+    Unknown,
+    Good,
+    Missing,
+    Damaged,
+    /// A chave que está aqui é de outra conta.
+    Foreign,
+}
+
+impl KeyState {
+    /// Com certeza não dá para entrar na conta com o que está aqui.
+    pub fn lost(self) -> bool {
+        matches!(self, Self::Missing | Self::Damaged | Self::Foreign)
+    }
+}
+
+/// Um valor desconhecido não pode esconder a conta inteira.
+fn key_state<'de, D: Deserializer<'de>>(d: D) -> Result<KeyState, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)?.as_str() {
+        Some("ok") => KeyState::Good,
+        Some("ausente") => KeyState::Missing,
+        Some("danificada") => KeyState::Damaged,
+        Some("outra") => KeyState::Foreign,
+        _ => KeyState::Unknown,
+    })
 }
 
 /// Resposta de criar, entrar e recuperar.

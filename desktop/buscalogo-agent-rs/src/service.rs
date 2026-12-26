@@ -124,6 +124,10 @@ impl Service {
         self.account(AccountChange::Created, move |c| c.create_account(&username, &password));
     }
 
+    pub fn replace_account(&self, username: String, password: Password) {
+        self.account(AccountChange::Created, move |c| c.replace_account(&username, &password));
+    }
+
     pub fn sign_in(&self, username: String, password: Password) {
         self.account(AccountChange::SignedIn, move |c| c.sign_in(&username, &password));
     }
