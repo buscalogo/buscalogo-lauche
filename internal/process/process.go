@@ -38,6 +38,68 @@ type Options struct {
 	PreStart    func() error // chamado antes de cada spawn (inclusive auto-restart)
 }
 
+// maxParada é quanto cada filho tem para sair por conta própria quando o programa está encerrando.
+const maxParada = 5 * time.Second
+
+var (
+	errEncerrando = errors.New("o programa está encerrando")
+	errParado     = errors.New("parada pedida durante o início")
+
+	vivosMu    sync.Mutex
+	vivos      = map[*exec.Cmd]struct{}{}
+	encerrando bool
+)
+
+// Encerrar impede que qualquer filho seja iniciado daqui em diante: reinício automático, vigias e
+// reparos não podem subir um serviço que ficaria para trás.
+func Encerrar() {
+	vivosMu.Lock()
+	encerrando = true
+	vivosMu.Unlock()
+}
+
+// ForcaFim mata os filhos que ainda estiverem vivos e devolve quantos eram.
+func ForcaFim() int {
+	vivosMu.Lock()
+	defer vivosMu.Unlock()
+	for cmd := range vivos {
+		forceKillProcessGroup(cmd.Process.Pid)
+		_ = cmd.Process.Kill()
+	}
+	return len(vivos)
+}
+
+func iniciaFilho(cmd *exec.Cmd) error {
+	vivosMu.Lock()
+	defer vivosMu.Unlock()
+	if encerrando {
+		return errEncerrando
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	vivos[cmd] = struct{}{}
+	return nil
+}
+
+// esperaFilho é o cmd.Wait dos filhos iniciados por iniciaFilho.
+func esperaFilho(cmd *exec.Cmd) error {
+	err := cmd.Wait()
+	vivosMu.Lock()
+	delete(vivos, cmd)
+	vivosMu.Unlock()
+	return err
+}
+
+func (m *Managed) prazoDeParada() time.Duration {
+	vivosMu.Lock()
+	defer vivosMu.Unlock()
+	if encerrando {
+		return min(m.opts.StopTimeout, maxParada)
+	}
+	return m.opts.StopTimeout
+}
+
 type Managed struct {
 	opts Options
 	buf  *logx.Buffer
@@ -130,7 +192,10 @@ func (m *Managed) Start() error {
 		m.cancel()
 		m.state = StateCrashed
 		m.buf.Errorf(m.opts.LogSource, "falha ao iniciar %s: %v", m.opts.Name, err)
-		m.watchDone = nil
+		if m.watchDone != nil {
+			close(m.watchDone) // um Stop simultâneo pode estar esperando
+			m.watchDone = nil
+		}
 		return err
 	}
 	go m.watch(gen)
@@ -146,6 +211,9 @@ func (m *Managed) spawnLocked() error {
 		if err != nil {
 			return fmt.Errorf("pre-start: %w", err)
 		}
+		if m.stopRequested {
+			return errParado
+		}
 	}
 	cmd := exec.Command(m.opts.Binary, m.opts.Args...)
 	cmd.Dir = m.opts.Dir
@@ -154,9 +222,11 @@ func (m *Managed) spawnLocked() error {
 	}
 	cmd.Stdout = logx.SourceWriter{Buffer: m.buf, Source: m.opts.LogSource, Level: "STDOUT"}
 	cmd.Stderr = logx.SourceWriter{Buffer: m.buf, Source: m.opts.LogSource, Level: "STDERR"}
+	// Um neto que herdou a saída não pode segurar o Wait depois que o filho já saiu.
+	cmd.WaitDelay = 2 * time.Second
 	setSpawnSysProcAttr(cmd)
 
-	if err := cmd.Start(); err != nil {
+	if err := iniciaFilho(cmd); err != nil {
 		return err
 	}
 	if err := bindToParent(cmd); err != nil {
@@ -190,7 +260,7 @@ func (m *Managed) watch(gen uint64) {
 			return
 		}
 
-		err := cmd.Wait()
+		err := esperaFilho(cmd)
 		exitCode := -1
 		if cmd.ProcessState != nil {
 			exitCode = cmd.ProcessState.ExitCode()
@@ -284,6 +354,7 @@ func (m *Managed) Stop() error {
 	cmd := m.cmd
 	watchDone := m.watchDone
 	m.mu.Unlock()
+	prazo := m.prazoDeParada()
 
 	if cmd != nil && cmd.Process != nil {
 		killProcessGroup(cmd.Process.Pid)
@@ -292,7 +363,7 @@ func (m *Managed) Stop() error {
 	if watchDone != nil {
 		select {
 		case <-watchDone:
-		case <-time.After(m.opts.StopTimeout):
+		case <-time.After(prazo):
 			if cmd != nil && cmd.Process != nil {
 				forceKillProcessGroup(cmd.Process.Pid)
 				_ = cmd.Process.Kill()

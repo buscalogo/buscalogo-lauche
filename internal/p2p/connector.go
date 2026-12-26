@@ -226,7 +226,17 @@ func (c *Connector) GetStats() Stats {
 	return s
 }
 
+// buildSignalingStatusesLocked descreve cada servidor para o painel, sem as senhas dos endereços.
 func (c *Connector) buildSignalingStatusesLocked() []SignalingStatus {
+	out := c.signalingStatusesLocked()
+	for i, s := range out {
+		out[i].URL = config.MascaraURL(s.URL)
+		out[i].LastError = strings.ReplaceAll(s.LastError, s.URL, out[i].URL)
+	}
+	return out
+}
+
+func (c *Connector) signalingStatusesLocked() []SignalingStatus {
 	urls := c.cfg.P2P.SignalingURLs
 	out := make([]SignalingStatus, 0, len(urls))
 	seen := make(map[string]bool, len(urls))

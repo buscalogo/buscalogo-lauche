@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"buscalogo-agent/internal/guarda"
 )
 
 // Store lê e grava a chave em um arquivo que só o serviço acessa.
@@ -71,22 +73,7 @@ func (s *Store) write(seed []byte) (ed25519.PrivateKey, error) {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return nil, err
 	}
-	tmp := s.path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	_, err = f.WriteString(base64.StdEncoding.EncodeToString(seed) + "\n")
-	if err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp, s.path)
-	}
-	if err != nil {
+	if err := guarda.Grava(s.path, []byte(base64.StdEncoding.EncodeToString(seed)+"\n")); err != nil {
 		return nil, err
 	}
 	return ed25519.NewKeyFromSeed(seed), nil
@@ -155,6 +142,11 @@ func (s *Store) Recover(code string, inUse func(ed25519.PublicKey) (bool, error)
 		if used {
 			return nil, errors.New("este computador já tem domínios com outra chave; transfira esses domínios antes")
 		}
+	}
+	// O registro local pode estar atrasado e não mostrar os domínios da chave atual, e uma chave
+	// danificada pode ter conserto: a anterior nunca é apagada.
+	if _, err := guarda.Separa(s.path); err != nil {
+		return nil, err
 	}
 	if _, err := s.write(seed); err != nil {
 		return nil, err

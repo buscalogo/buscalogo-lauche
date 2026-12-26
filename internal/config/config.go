@@ -7,10 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 
 	"buscalogo-agent/internal/ledger"
+	"buscalogo-agent/internal/guarda"
 	"buscalogo-agent/internal/paths"
 	"gopkg.in/yaml.v3"
 )
@@ -354,6 +356,10 @@ func loadAtPath(p string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("ler config: %w", err)
 	}
+	// Até a 0.1.33 ela era gravada com leitura para todos; o pacote também a copia assim.
+	if fi, err := os.Stat(p); err == nil && fi.Mode().Perm()&0o077 != 0 {
+		_ = os.Chmod(p, 0o600)
+	}
 	if err := yaml.Unmarshal(data, c); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
@@ -363,6 +369,10 @@ func loadAtPath(p string) (*Config, error) {
 }
 
 func (c *Config) applyDefaults() {
+	// Até a 0.1.33, salvar no painel gravava a máscara no lugar da senha da API.
+	if c.API.Token == Mascara {
+		c.API.Token = ""
+	}
 	if c.API.Listen == "" {
 		c.API.Listen = "127.0.0.1:9970"
 	}
@@ -668,6 +678,12 @@ func (c *Config) EnsureWebExternalListen() error {
 func (c *Config) SetP2P(p P2P) error {
 	applyP2PDefaults(&p)
 	c.mu.Lock()
+	urls, err := desmascaraLista(p.SignalingURLs, c.P2P.SignalingURLs)
+	if err != nil {
+		c.mu.Unlock()
+		return err
+	}
+	p.SignalingURLs = urls
 	c.P2P = p
 	c.mu.Unlock()
 	return c.Save()
@@ -714,7 +730,13 @@ func (c *Config) Save() error {
 	if err := os.MkdirAll(filepath.Dir(c.path), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(c.path, data, 0o644)
+	// A config tem senhas: guarda.Grava deixa o arquivo só para o dono e troca de uma vez. Se ela for
+	// um atalho, vale o arquivo para onde ele aponta.
+	dest := c.path
+	if real, err := filepath.EvalSymlinks(dest); err == nil {
+		dest = real
+	}
+	return guarda.Grava(dest, data)
 }
 
 func (c *Config) Path() string {
@@ -729,36 +751,41 @@ func (c *Config) Snapshot() Data {
 	return c.snapshotLocked()
 }
 
-// PublicSnapshot é Snapshot sem segredos (ex.: api.token) para respostas HTTP.
+// PublicSnapshot é Snapshot sem segredos (senhas e tokens) para respostas HTTP.
 func (c *Config) PublicSnapshot() Data {
 	d := c.Snapshot()
 	if d.API.Token != "" {
-		d.API.Token = "***"
+		d.API.Token = Mascara
+	}
+	if d.CouchDB.AdminPassword != "" {
+		d.CouchDB.AdminPassword = Mascara
+	}
+	d.Yggdrasil.Peers = MascaraURLs(d.Yggdrasil.Peers)
+	d.P2P.SignalingURLs = MascaraURLs(d.P2P.SignalingURLs)
+	for i := range d.Sites {
+		d.Sites[i].Upstream = MascaraURL(d.Sites[i].Upstream)
 	}
 	return d
 }
 
+// snapshotLocked copia a config inteira, com listas próprias. Partir de c.Data, e não de uma lista
+// de seções, garante que nenhuma se perca quando o painel salva a cópia de volta.
 func (c *Config) snapshotLocked() Data {
-	sites := make([]Site, len(c.Sites))
-	copy(sites, c.Sites)
-	return Data{
-		Node:      c.Node,
-		API:       c.API,
-		Web:       c.Web,
-		DNS:       c.DNS,
-		Yggdrasil: c.Yggdrasil,
-		CouchDB:   c.CouchDB,
-		Sites:     sites,
-		Scraper:   c.Scraper,
-		P2P: P2P{
-			Enabled:            BoolPtr(c.P2P.EnabledOrDefault()),
-			SignalingURLs:      append([]string(nil), c.P2P.SignalingURLs...),
-			MaxResultsPerQuery: c.P2P.MaxResultsPerQuery,
-		},
-		Update:    c.Update,
-		Cache:     c.Cache,
-		Bootstrap: append([]string(nil), c.Bootstrap...),
+	d := c.Data
+	d.Sites = slices.Clone(d.Sites)
+	for _, l := range []*[]string{
+		&d.Bootstrap, &d.DNS.Upstream, &d.DNS.SearchDomains, &d.Yggdrasil.Peers, &d.Yggdrasil.DnsServers, &d.CouchDB.Databases,
+		&d.Scraper.BlockedDomains, &d.Scraper.AllowedDomains, &d.P2P.SignalingURLs, &d.Registry.BootstrapPeers, &d.Registry.StaticPeers,
+	} {
+		*l = slices.Clone(*l)
 	}
+	d.P2P.Enabled = BoolPtr(d.P2P.EnabledOrDefault())
+	for _, b := range []**bool{&d.Registry.Enabled, &d.Update.Enabled} {
+		if *b != nil {
+			*b = BoolPtr(**b)
+		}
+	}
+	return d
 }
 
 // SetSites substitui a lista de sites de forma thread-safe.
@@ -823,7 +850,7 @@ func (c *Config) MergeJSON(in []byte) error {
 	if err := json.Unmarshal(in, &raw); err != nil {
 		return err
 	}
-	base := c.snapshotLocked()
+	base, atual := c.snapshotLocked(), c.snapshotLocked()
 	for key, val := range raw {
 		var err error
 		switch key {
@@ -880,6 +907,9 @@ func (c *Config) MergeJSON(in []byte) error {
 		if err != nil {
 			return fmt.Errorf("campo %s: %w", key, err)
 		}
+	}
+	if err := mantemSegredos(&base, atual); err != nil {
+		return err
 	}
 	c.Data = base
 	return nil

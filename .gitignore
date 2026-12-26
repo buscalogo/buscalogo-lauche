@@ -5,7 +5,6 @@
 /buscalogo-dns
 buscalogo-agent
 /agent
-agent
 *.exe
 *.test
 *.out

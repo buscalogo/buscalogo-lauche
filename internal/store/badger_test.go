@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 )
 
 // Um banco criado com as opções padrão (versões anteriores) precisa abrir no modo compacto
@@ -64,5 +66,37 @@ func TestBadgerCompact(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Um pedido que ainda corre quando o programa fecha o registro recebe um erro, não um pânico.
+func TestUsoDepoisDeFechado(t *testing.T) {
+	st, err := OpenBadger(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for {
+				if _, err := st.ListDNS(); err != nil {
+					return
+				}
+			}
+		})
+	}
+	time.Sleep(20 * time.Millisecond)
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	if err := st.PutDNS("x.bl", &DNSRecord{}); err == nil {
+		t.Error("gravou depois de fechado")
+	}
+	if err := st.Reset(); err == nil {
+		t.Error("apagou depois de fechado")
+	}
+	if err := st.Close(); err != nil {
+		t.Errorf("fechar de novo: %v", err)
 	}
 }

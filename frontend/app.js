@@ -669,11 +669,14 @@ async function regenerateCouchPassword() {
     const passEl = $("#couch-admin-pass");
     const userEl = $("#couch-admin-user");
     if (userEl) userEl.textContent = d.admin_user || "\u2014";
+    // Só aqui a senha aparece: as rotas de consulta não a devolvem mais.
     if (passEl) {
       passEl.textContent = d.admin_password || "\u2014";
       passEl.dataset.secret = d.admin_password || "";
     }
-    toast("Nova senha gerada!");
+    const copyBtn = $("#couch-copy-pass");
+    if (copyBtn) copyBtn.style.display = d.admin_password ? "" : "none";
+    toast("Nova senha gerada! Copie agora: ela só aparece desta vez.", 5000);
     fetchStatus();
     refreshCouchInfo();
   } catch (e) {
@@ -1360,6 +1363,10 @@ function applyAccountMe(d) {
   }
   const hasAccount = d.has_account === true;
   const loggedIn = d.logged_in === true;
+  // Pela rede, antes de entrar, a situação da chave não vem: fica a última conhecida.
+  if (loggedIn) setKeyState("ok");
+  else if (d.chave) setKeyState(d.chave);
+  else if (!hasAccount) setKeyState("");
   if (!hasAccount) {
     setSetupGate(true, "register");
   } else if (!loggedIn) {
@@ -1414,19 +1421,96 @@ async function bootAccountGate() {
   return d;
 }
 
+// Já existe uma conta neste computador: explica o que se perde e só substitui com a confirmação.
+const REPLACE_WARNING = `Este computador já tem uma conta.
+
+Se você criar outra no lugar dela:
+• os domínios .bl e .lo registrados com a conta atual não poderão mais ser alterados nem transferidos neste computador;
+• os sites que você publica com esses domínios podem parar de funcionar.
+
+Antes de continuar, entre na conta atual e use “Baixar backup + chave”.
+Uma cópia da chave atual fica guardada na pasta de dados do BuscaLogo, mas não conte só com ela.
+
+Substituir a conta atual mesmo assim?`;
+
+// Sem a chave não há conta atual para abrir: o conselho de baixar o backup não serve.
+const LOST_KEY_WARNING = `A chave da conta deste computador sumiu ou está danificada.
+
+Se você criar outra conta:
+• os domínios .bl e .lo da conta anterior só voltam com o backup dela; a conta nova não consegue alterá-los nem transferi-los;
+• os sites que você publica com esses domínios podem parar de funcionar.
+
+Se você ainda pode encontrar o arquivo do backup, cancele e procure-o antes.
+
+Criar outra conta mesmo assim?`;
+
+// Há o arquivo de uma chave, mas nenhum cadastro: não há conta em que entrar.
+const ORPHAN_KEY_WARNING = `Este computador tem a chave de uma conta, mas não o cadastro dela.
+
+Se você criar outra conta:
+• os domínios .bl e .lo registrados com essa chave só voltam com o backup daquela conta; a conta nova não consegue alterá-los nem transferi-los;
+• uma cópia da chave atual fica guardada na pasta de dados do BuscaLogo, mas não conte só com ela.
+
+Se você tem o arquivo do backup, cancele e restaure-o.
+
+Criar outra conta mesmo assim?`;
+
+// Situação da chave deste computador, como /api/account/me informa: "ok", "ausente", "danificada",
+// "outra" (de uma conta sem cadastro aqui), "sem_cadastro" ou "" (não se sabe, ou não há conta).
+let keyState = "";
+const keyIsLost = () => ["ausente", "danificada", "outra"].includes(keyState);
+
+// Mostra ou esconde a saída de quem não tem backup. Só mexe no formulário quando a situação muda,
+// para não reabrir o que a pessoa fechou nem apagar o que ela está escrevendo.
+function setKeyState(state) {
+  const wasLost = keyIsLost();
+  if (state === "sem_cadastro" && keyState !== state) openBackupForm("#setup-import-file");
+  keyState = state;
+  const lost = keyIsLost();
+  const box = $("#gate-lost-key");
+  if (box) box.style.display = lost ? "block" : "none";
+  const orphan = $("#setup-orphan-key");
+  if (orphan) orphan.style.display = state === "sem_cadastro" ? "block" : "none";
+  if (lost && !wasLost) openBackupForm("#gate-import-file");
+  if (!lost && wasLost) {
+    for (const id of ["#gate-new-password", "#gate-new-password-confirm"]) if ($(id)) $(id).value = "";
+    const form = $("#gate-new-username")?.closest("details");
+    if (form) form.open = false;
+  }
+}
+
+function replaceWarning() {
+  if (keyIsLost()) return LOST_KEY_WARNING;
+  return keyState === "sem_cadastro" ? ORPHAN_KEY_WARNING : REPLACE_WARNING;
+}
+
+async function registerAccount(username, password) {
+  const send = async (extra) => {
+    const r = await fetch("/api/account/register", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password, ...extra }),
+    });
+    return { r, d: await r.json() };
+  };
+  let { r, d } = await send({});
+  if (r.status === 409 && d.conta_existente) {
+    const lost = keyIsLost();
+    if (!window.confirm(replaceWarning())) throw new Error("Nada foi mudado: nenhuma conta foi criada. Entre com a conta deste computador ou restaure o backup dela.");
+    ({ r, d } = await send(lost ? { substituir_conta: true, chave_perdida: true } : { substituir_conta: true }));
+    if (d.chave) setKeyState(d.chave); // a chave voltou a servir: esta saída não é mais para agora
+  }
+  if (!r.ok || d.ok === false) throw new Error(d.error || "falha no cadastro");
+  return d;
+}
+
 async function accountRegister() {
   const username = $("#account-username")?.value?.trim();
   const password = $("#account-password")?.value || "";
   showAccountMsg("");
   try {
-    const r = await fetch("/api/account/register", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username, password }),
-    });
-    const d = await r.json();
-    if (!r.ok || d.ok === false) throw new Error(d.error || "falha no cadastro");
+    const d = await registerAccount(username, password);
     applyAccountMe(d.me || { logged_in: true, user: d.user, signing: true, has_account: true, setup_required: false });
     toast("Conta criada — baixe o backup com a chave!");
     showAccountMsg(d.message || "Conta criada. Use “Baixar backup + chave”.", false);
@@ -1446,14 +1530,7 @@ async function setupRegister() {
     return;
   }
   try {
-    const r = await fetch("/api/account/register", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username, password }),
-    });
-    const d = await r.json();
-    if (!r.ok || d.ok === false) throw new Error(d.error || "falha no cadastro");
+    const d = await registerAccount(username, password);
     applyAccountMe(d.me || { logged_in: true, user: d.user, signing: true, has_account: true, setup_required: false });
     toast("Conta criada — sistema liberado");
     // incentiva backup na aba Perfil
@@ -1462,6 +1539,12 @@ async function setupRegister() {
   } catch (e) {
     showSetupMsg(String(e.message || e), true);
   }
+}
+
+// A chave da conta sumiu do computador: já deixa à mão o formulário de restaurar o backup.
+function openBackupForm(input) {
+  const box = $(input)?.closest("details");
+  if (box) box.open = true;
 }
 
 async function accountLogin() {
@@ -1476,6 +1559,7 @@ async function accountLogin() {
       body: JSON.stringify({ username, password }),
     });
     const d = await r.json();
+    if (d.chave_ausente) openBackupForm("#account-import-file");
     if (!r.ok) throw new Error(d.error || "falha no login");
     applyAccountMe(d.me || { logged_in: true, user: d.user, signing: true, has_account: true, setup_required: false });
     toast("Login ok — scrapes serão assinados");
@@ -1494,6 +1578,23 @@ async function accountLogout() {
   toast("Sessão encerrada — faça login para continuar");
 }
 
+async function gateNewAccount() {
+  const username = $("#gate-new-username")?.value?.trim();
+  const password = $("#gate-new-password")?.value || "";
+  showGateLoginMsg("");
+  if (password !== ($("#gate-new-password-confirm")?.value || "")) {
+    showGateLoginMsg("As senhas não coincidem", true);
+    return;
+  }
+  try {
+    const d = await registerAccount(username, password);
+    applyAccountMe(d.me || { logged_in: true, user: d.user, signing: true, has_account: true });
+    toast("Conta criada — baixe o backup com a chave!", 5000);
+  } catch (e) {
+    showGateLoginMsg(String(e.message || e), true);
+  }
+}
+
 async function gateLogin() {
   const username = $("#gate-login-username")?.value?.trim();
   const password = $("#gate-login-password")?.value || "";
@@ -1506,6 +1607,7 @@ async function gateLogin() {
       body: JSON.stringify({ username, password }),
     });
     const d = await r.json();
+    if (d.chave_ausente) setKeyState(d.chave_danificada ? "danificada" : "ausente");
     if (!r.ok) throw new Error(d.error || "falha no login");
     applyAccountMe(d.me || { logged_in: true, user: d.user, signing: true, has_account: true });
     toast("Login ok — sistema liberado");
@@ -1819,9 +1921,9 @@ async function refreshCouchInfo() {
     const passEl = $("#couch-admin-pass");
     if (urlEl) urlEl.textContent = info.url || "\u2014";
     if (userEl) userEl.textContent = info.admin_user || "\u2014";
-    if (passEl) {
-      passEl.textContent = info.admin_password || "(reinicie o agente para gerar)";
-      passEl.dataset.secret = info.admin_password || "";
+    if (passEl && !passEl.dataset.secret) {
+      passEl.textContent = "guardada neste computador";
+      passEl.title = info.credential_file ? `Arquivo: ${info.credential_file}` : "";
     }
     if (countEl) {
       const dbs = info.databases || [];
@@ -2626,6 +2728,7 @@ document.addEventListener("click", (ev) => {
   if (ev.target.id === "setup-import") setupImport();
   if (ev.target.id === "gate-login") gateLogin();
   if (ev.target.id === "gate-import") gateImport();
+  if (ev.target.id === "gate-new-account") gateNewAccount();
   if (ev.target.id === "ext-launch-chrome") launchExtension("chrome");
   if (ev.target.id === "ext-launch-firefox") launchExtension("firefox");
   if (ev.target.id === "ext-shortcut-chrome") createChromeShortcut();

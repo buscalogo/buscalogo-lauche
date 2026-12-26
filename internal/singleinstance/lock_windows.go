@@ -22,7 +22,7 @@ func lockFile(path string) (func(), error) {
 	const flags = windows.LOCKFILE_EXCLUSIVE_LOCK | windows.LOCKFILE_FAIL_IMMEDIATELY
 	if err := windows.LockFileEx(windows.Handle(f.Fd()), flags, 0, 1, 0, ol); err != nil {
 		_ = f.Close()
-		return func() {}, fmt.Errorf("outra instância já está usando este home (lock %s)", path)
+		return func() {}, fmt.Errorf("%w (lock %s)", ErrInUse, path)
 	}
 	_ = f.Truncate(0)
 	_, _ = f.WriteAt([]byte(fmt.Sprintf("%d\n", os.Getpid())), 0)

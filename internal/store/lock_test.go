@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
@@ -13,8 +14,9 @@ func TestEsperaOProgramaAnterior(t *testing.T) {
 		t.Fatal(err)
 	}
 	lockWait = 0
-	if _, err := OpenBadger(dir); err == nil {
-		t.Fatal("abriu um registro em uso")
+	// É por este erro que o programa sabe que há outro com o registro aberto.
+	if _, err := OpenBadger(dir); !errors.Is(err, ErrInUse) {
+		t.Fatalf("registro em uso: %v", err)
 	}
 	lockWait = 20 * time.Second
 	go func() { time.Sleep(time.Second); _ = old.Close() }()

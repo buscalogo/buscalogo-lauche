@@ -1,8 +1,10 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -204,5 +206,94 @@ func TestApplyDNSClientDefaults(t *testing.T) {
 	}
 	if c.API.Listen != "127.0.0.1:9970" {
 		t.Errorf("painel deve ficar em loopback, veio %q", c.API.Listen)
+	}
+}
+
+// O painel salva a config mudando uma parte dela; as outras não podem voltar ao padrão.
+func TestSalvarPreservaRegistroECertificados(t *testing.T) {
+	t.Setenv("BUSCALOGO_HOME", t.TempDir())
+	c := Default()
+	c.Registry = Registry{Enabled: BoolPtr(false), Engine: "sqlite", Path: "/dados/registro", GossipTopic: "t", ListenPort: 4555,
+		BootstrapPeers: []string{"200::1"}, StaticPeers: []string{"200::2"}, BootstrapURL: "http://x", PeerStaleAfter: "1m", PeerOfflineAfter: "2h", PeerPruneAfter: "3h", PeerExchangeInterval: "4s"}
+	c.CA = CA{IssueURL: "http://ca", RenewBefore: "48h", GenerateIfMissing: true}
+	registro, ca := c.Registry, c.CA
+	confere := func(onde string, d Data) {
+		t.Helper()
+		if !reflect.DeepEqual(d.Registry, registro) || !reflect.DeepEqual(d.CA, ca) {
+			t.Errorf("%s: %+v %+v", onde, d.Registry, d.CA)
+		}
+	}
+	confere("cópia", c.Snapshot())
+	if err := c.MergeJSON([]byte(`{"node":{"name":"novo"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	confere("salvar uma parte", c.Data)
+	inteira, _ := json.Marshal(c.PublicSnapshot())
+	if err := c.MergeJSON(inteira); err != nil {
+		t.Fatal(err)
+	}
+	confere("salvar inteira", c.Data)
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	lida, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	confere("no disco", lida.Data)
+}
+
+// A cópia não divide listas com a config: mexer nela, ou uma gravação recusada, não muda nada.
+func TestCopiaDaConfigEIndependente(t *testing.T) {
+	var c Config
+	var enche func(v reflect.Value)
+	enche = func(v reflect.Value) {
+		switch v.Kind() {
+		case reflect.Struct:
+			for i := range v.NumField() {
+				enche(v.Field(i))
+			}
+		case reflect.Slice:
+			v.Set(reflect.MakeSlice(v.Type(), 1, 4))
+			enche(v.Index(0))
+		case reflect.Pointer:
+			v.Set(reflect.New(v.Type().Elem()))
+			enche(v.Elem())
+		case reflect.String:
+			v.SetString("a")
+		case reflect.Bool:
+			v.SetBool(true)
+		case reflect.Int, reflect.Int64:
+			v.SetInt(7)
+		}
+	}
+	enche(reflect.ValueOf(&c.Data).Elem())
+	antes, _ := json.Marshal(c.Data)
+	copia := c.Snapshot()
+	if b, _ := json.Marshal(copia); string(b) != string(antes) {
+		t.Errorf("a cópia perdeu campos:\n%s\n%s", antes, b)
+	}
+	var muda func(v reflect.Value)
+	muda = func(v reflect.Value) {
+		switch v.Kind() {
+		case reflect.Struct:
+			for i := range v.NumField() {
+				muda(v.Field(i))
+			}
+		case reflect.Slice:
+			for i := range v.Len() {
+				muda(v.Index(i))
+			}
+		case reflect.Pointer:
+			muda(v.Elem())
+		case reflect.String:
+			v.SetString("b")
+		case reflect.Bool:
+			v.SetBool(false)
+		}
+	}
+	muda(reflect.ValueOf(&copia).Elem())
+	if agora, _ := json.Marshal(c.Data); string(agora) != string(antes) {
+		t.Errorf("mexer na cópia mudou a config:\n%s\n%s", antes, agora)
 	}
 }

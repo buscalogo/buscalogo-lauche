@@ -1,13 +1,16 @@
 package account
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,9 +18,22 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"buscalogo-agent/internal/couchdb"
+	"buscalogo-agent/internal/guarda"
 	"buscalogo-agent/internal/logx"
 	"buscalogo-agent/internal/paths"
 )
+
+// ErrContaExiste recusa criar uma conta por cima da que já está neste computador.
+var ErrContaExiste = errors.New("este computador já tem uma conta, e os domínios dela só podem ser mudados com a chave que está aqui; entre com essa conta ou restaure o backup dela")
+
+// ErrChaveServe recusa a troca de quem perdeu a chave quando ela está aqui e funciona.
+var ErrChaveServe = errors.New("a chave da conta deste computador está funcionando; entre com essa conta ou restaure o backup dela")
+
+// ErrChaveDanificada recusa entrar quando o arquivo da chave existe, mas não serve.
+var ErrChaveDanificada = errors.New("a chave desta conta está danificada ou ilegível neste computador; restaure o backup da conta (arquivo salvo com “Baixar backup + chave”)")
+
+// ErrSemChave recusa entrar quando a chave da conta sumiu do computador.
+var ErrSemChave = errors.New("a chave desta conta não está neste computador, e sem ela não dá para entrar nem cuidar dos domínios; restaure o backup da conta (arquivo salvo com “Baixar backup + chave”)")
 
 const (
 	usersDB    = "buscalogo_main"
@@ -86,6 +102,8 @@ type Backup struct {
 type Service struct {
 	cdb *couchdb.Service
 	buf *logx.Buffer
+
+	trocaMu sync.Mutex // criar e restaurar conta, um por vez
 
 	mu         sync.Mutex
 	serverID   string
@@ -257,12 +275,138 @@ func generateKeyPair() (ed25519.PublicKey, ed25519.PrivateKey, error) {
 	return ed25519.GenerateKey(rand.Reader)
 }
 
-func writePrivateKey(priv ed25519.PrivateKey) error {
+// temConta diz se já há uma chave ou um cadastro neste computador. Uma chave danificada também
+// conta: ela pode ser recuperável.
+func (s *Service) temConta() (bool, error) {
+	path, err := keyPath()
+	if err != nil {
+		return false, err
+	}
+	if _, err := os.Lstat(path); err == nil {
+		return true, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("conferir se já existe uma conta: %w", err)
+	}
+	return s.HasAccount(), nil
+}
+
+// trocaChave é variável só para o teste simular uma falha do disco.
+var trocaChave = (*guarda.Novo).Troca
+
+// trocaConta grava o cadastro e a chave. A chave atual só sai do lugar no último passo, de uma
+// vez, e fica guardada em outro arquivo da mesma pasta; se algo falhar antes, tudo continua como
+// estava. Quem chama segura trocaMu e já validou os dados.
+func (s *Service) trocaConta(doc *userDoc, priv ed25519.PrivateKey) (err error) {
 	path, err := keyPath()
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(hex.EncodeToString(priv)), 0o600)
+	chave := []byte(hex.EncodeToString(priv))
+	nova, err := guarda.Prepara(path, chave)
+	if err != nil {
+		return fmt.Errorf("gravar a chave: %w", err)
+	}
+	defer nova.Descarta()
+	copia := ""
+	if atual, rerr := os.ReadFile(path); rerr != nil || !bytes.Equal(bytes.TrimSpace(atual), chave) {
+		if copia, err = guarda.Separa(path); err != nil {
+			return fmt.Errorf("guardar a chave anterior: %w", err)
+		}
+	}
+	defer func() {
+		if err != nil && copia != "" {
+			_ = os.Remove(copia)
+		}
+	}()
+
+	anterior, errAnterior := s.findByID(doc.UserID)
+	doc.Rev = s.userRev(doc.ID)
+	if err := s.putUser(doc); err != nil {
+		return fmt.Errorf("gravar o cadastro: %w", err)
+	}
+	if err := trocaChave(nova); err != nil {
+		if errAnterior == nil {
+			s.desfazCadastro(doc, anterior)
+		}
+		return fmt.Errorf("gravar a chave: %w", err)
+	}
+	if copia != "" && s.buf != nil {
+		s.buf.Warnf("account", "a chave anterior ficou guardada em %s", copia)
+	}
+	return nil
+}
+
+// userRev devolve a revisão atual do cadastro no CouchDB, ou "" se não houver.
+func (s *Service) userRev(docID string) string {
+	if !s.useCouch() {
+		return ""
+	}
+	_, rev, err := s.cdb.GetDoc(usersDB, docID)
+	if err != nil {
+		return ""
+	}
+	return rev
+}
+
+// desfazCadastro volta o cadastro ao que era antes de uma troca que não terminou.
+func (s *Service) desfazCadastro(doc, anterior *userDoc) {
+	rev := s.userRev(doc.ID)
+	if anterior != nil {
+		anterior.Rev = rev
+		if err := s.putUser(anterior); err != nil && s.buf != nil {
+			s.buf.Errorf("account", "desfazer o cadastro: %v", err)
+		}
+		return
+	}
+	if rev != "" {
+		_ = s.cdb.DeleteDoc(usersDB, doc.ID, rev)
+	}
+	if p, err := userFilePath(doc.UserID); err == nil {
+		_ = os.Remove(p)
+	}
+}
+
+// chaveDoTexto lê a chave em hexadecimal e confere se as duas metades dela combinam.
+func chaveDoTexto(texto string) (ed25519.PrivateKey, error) {
+	raw, err := hex.DecodeString(strings.TrimSpace(texto))
+	if err != nil || len(raw) != ed25519.PrivateKeySize || !bytes.Equal(raw, ed25519.NewKeyFromSeed(raw[:ed25519.SeedSize])) {
+		return nil, errors.New("chave privada inválida")
+	}
+	return ed25519.PrivateKey(raw), nil
+}
+
+// situacaoDaChave diz se dá para entrar com a chave deste computador: "ok", "ausente",
+// "danificada" ou "outra", quando ela não é de nenhum cadastro. A tela de entrada usa isto para
+// oferecer uma saída a quem não tem backup.
+func (s *Service) situacaoDaChave() string {
+	priv, err := readPrivateKey()
+	if errors.Is(err, os.ErrNotExist) {
+		return "ausente"
+	}
+	if err != nil {
+		return "danificada"
+	}
+	docs, err := s.cadastros()
+	pub := hex.EncodeToString(priv.Public().(ed25519.PublicKey))
+	if err == nil && len(docs) > 0 && !slices.ContainsFunc(docs, func(d *userDoc) bool { return d.PublicKey == "" || d.PublicKey == pub }) {
+		return "outra"
+	}
+	return "ok"
+}
+
+// chaveSemCadastro diz se há um arquivo de chave, bom ou não, e nenhum cadastro. Nesse estado
+// Register recusa sem a confirmação, embora HasAccount seja falso. Com o CouchDB fora do ar não dá
+// para saber: o cadastro pode estar lá.
+func (s *Service) chaveSemCadastro() bool {
+	path, err := keyPath()
+	if err != nil {
+		return false
+	}
+	if _, err := os.Lstat(path); err != nil {
+		return false
+	}
+	docs, err := s.cadastros()
+	return err == nil && len(docs) == 0
 }
 
 func readPrivateKey() (ed25519.PrivateKey, error) {
@@ -274,44 +418,47 @@ func readPrivateKey() (ed25519.PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	raw, err := hex.DecodeString(strings.TrimSpace(string(b)))
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) != ed25519.PrivateKeySize {
-		return nil, fmt.Errorf("chave privada inválida")
-	}
-	return ed25519.PrivateKey(raw), nil
+	return chaveDoTexto(string(b))
 }
 
-func (s *Service) findByUsername(username string) (*userDoc, error) {
-	username = strings.ToLower(strings.TrimSpace(username))
+// cadastros devolve todos os cadastros deste computador.
+func (s *Service) cadastros() ([]*userDoc, error) {
 	if !s.useCouch() {
-		return findUserFileByUsername(username)
+		return loadUserFiles()
 	}
 	rows, err := s.cdb.ListDocsPaged(usersDB, "user_", "user_\ufff0", 500, 0)
 	if err != nil {
-		// fallback ficheiro se CouchDB não responder
-		if doc, err2 := findUserFileByUsername(username); err2 == nil && doc != nil {
-			return doc, nil
+		// CouchDB fora do ar: vale a cópia em arquivo.
+		if docs, err2 := loadUserFiles(); err2 == nil && len(docs) > 0 {
+			return docs, nil
 		}
 		return nil, err
 	}
+	var out []*userDoc
 	for _, row := range rows {
 		var doc userDoc
-		if json.Unmarshal(row.Doc, &doc) != nil {
+		if json.Unmarshal(row.Doc, &doc) != nil || doc.DocType != "user" {
 			continue
 		}
-		if doc.DocType != "user" {
-			continue
+		doc.ID, doc.Rev = row.ID, row.Rev
+		if doc.UserID == "" {
+			doc.UserID = strings.TrimPrefix(row.ID, "user_")
 		}
-		if strings.EqualFold(doc.Username, username) {
-			doc.ID = row.ID
-			doc.Rev = row.Rev
-			return &doc, nil
-		}
+		out = append(out, &doc)
 	}
-	return nil, nil
+	return out, nil
+}
+
+// findByUsername devolve os cadastros com esse nome. Pode haver mais de um: criar uma conta e
+// depois restaurar o backup de outra com o mesmo nome deixa os dois.
+func (s *Service) findByUsername(username string) ([]*userDoc, error) {
+	docs, err := s.cadastros()
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(docs, func(d *userDoc) bool {
+		return !strings.EqualFold(d.Username, strings.TrimSpace(username))
+	}), nil
 }
 
 func (s *Service) findByID(userID string) (*userDoc, error) {
@@ -580,8 +727,20 @@ func (s *Service) SignScrape(docID, rawURL, updatedAt string) (createdBy any, si
 	return cb, hex.EncodeToString(sig), updatedAt, true
 }
 
-// Register cria conta, gera keypair e inicia sessão.
-func (s *Service) Register(username, password string) (*PublicUser, string, error) {
+// Register cria conta, gera keypair e inicia sessão. Se já houver uma conta neste computador,
+// recusa com ErrContaExiste, a menos que substituir venha marcado: aí a chave anterior fica
+// guardada com a data no nome.
+func (s *Service) Register(username, password string, substituir bool) (*PublicUser, string, error) {
+	return s.registra(username, password, substituir, false)
+}
+
+// RegisterSemChave cria outra conta para quem perdeu a chave da que está aqui. Se a chave ainda
+// serve, recusa: trocar uma conta que funciona é com Register, depois do aviso certo.
+func (s *Service) RegisterSemChave(username, password string) (*PublicUser, string, error) {
+	return s.registra(username, password, true, true)
+}
+
+func (s *Service) registra(username, password string, substituir, semChave bool) (*PublicUser, string, error) {
 	if err := s.available(); err != nil {
 		return nil, "", err
 	}
@@ -589,16 +748,29 @@ func (s *Service) Register(username, password string) (*PublicUser, string, erro
 	if len(username) < 2 {
 		return nil, "", fmt.Errorf("username deve ter pelo menos 2 caracteres")
 	}
-	if len(password) < 6 {
-		return nil, "", fmt.Errorf("senha deve ter pelo menos 6 caracteres")
+	if err := validaSenha(password); err != nil {
+		return nil, "", err
+	}
+	s.trocaMu.Lock()
+	defer s.trocaMu.Unlock()
+	if semChave && s.situacaoDaChave() == "ok" {
+		return nil, "", ErrChaveServe
+	}
+	if !substituir {
+		if tem, err := s.temConta(); err != nil {
+			return nil, "", err
+		} else if tem {
+			return nil, "", ErrContaExiste
+		}
 	}
 	if _, err := s.EnsureServerID(); err != nil {
 		return nil, "", err
 	}
 
+	// Ao substituir, o nome da conta anterior pode ser reaproveitado: entrar confere a chave.
 	if existing, err := s.findByUsername(username); err != nil {
 		return nil, "", err
-	} else if existing != nil {
+	} else if len(existing) > 0 && !substituir {
 		return nil, "", fmt.Errorf("username já está em uso")
 	}
 
@@ -610,10 +782,6 @@ func (s *Service) Register(username, password string) (*PublicUser, string, erro
 	if err != nil {
 		return nil, "", err
 	}
-	if err := writePrivateKey(priv); err != nil {
-		return nil, "", fmt.Errorf("gravar chave privada: %w", err)
-	}
-
 	now := time.Now().UTC().Format(time.RFC3339)
 	id := newUUID()
 	doc := userDoc{
@@ -627,7 +795,7 @@ func (s *Service) Register(username, password string) (*PublicUser, string, erro
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}
-	if err := s.putUser(&doc); err != nil {
+	if err := s.trocaConta(&doc, priv); err != nil {
 		return nil, "", err
 	}
 	user := publicFromDoc(&doc)
@@ -641,20 +809,20 @@ func (s *Service) Register(username, password string) (*PublicUser, string, erro
 	return user, token, nil
 }
 
-// Login autentica e carrega a chave privada local.
+// Login autentica e carrega a chave privada local. Nunca cria uma chave: sem ela, devolve ErrSemChave.
 func (s *Service) Login(username, password string) (*PublicUser, string, error) {
 	if err := s.available(); err != nil {
 		return nil, "", err
 	}
 	username = strings.ToLower(strings.TrimSpace(username))
-	doc, err := s.findByUsername(username)
+	docs, err := s.findByUsername(username)
 	if err != nil {
 		return nil, "", err
 	}
-	if doc == nil {
-		return nil, "", fmt.Errorf("usuário ou senha inválidos")
-	}
-	if bcrypt.CompareHashAndPassword([]byte(doc.PasswordHash), []byte(password)) != nil {
+	docs = slices.DeleteFunc(docs, func(d *userDoc) bool {
+		return bcrypt.CompareHashAndPassword([]byte(d.PasswordHash), []byte(password)) != nil
+	})
+	if len(docs) == 0 {
 		return nil, "", fmt.Errorf("usuário ou senha inválidos")
 	}
 	if _, err := s.EnsureServerID(); err != nil {
@@ -663,32 +831,33 @@ func (s *Service) Login(username, password string) (*PublicUser, string, error) 
 
 	priv, err := readPrivateKey()
 	if err != nil {
-		// regenera se arquivo sumiu (export necessário para recuperar a antiga)
-		pub, newPriv, genErr := generateKeyPair()
-		if genErr != nil {
-			return nil, "", fmt.Errorf("chave privada ausente: %w", err)
+		// Entrar nunca cria chave: outra chave não abre os domínios que a pessoa já tem.
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, "", ErrSemChave
 		}
-		if wErr := writePrivateKey(newPriv); wErr != nil {
-			return nil, "", wErr
+		return nil, "", ErrChaveDanificada
+	}
+	// Entre cadastros com o mesmo nome e a mesma senha, vale o que é da chave deste computador.
+	want := hex.EncodeToString(priv.Public().(ed25519.PublicKey))
+	i := slices.IndexFunc(docs, func(d *userDoc) bool { return d.PublicKey == want })
+	if i < 0 {
+		// Cadastro muito antigo, sem a chave pública: só assume a chave se ela não for de outro.
+		todos, err := s.cadastros()
+		if err != nil {
+			return nil, "", err
 		}
-		doc.PublicKey = hex.EncodeToString(pub)
+		if !slices.ContainsFunc(todos, func(d *userDoc) bool { return d.PublicKey == want }) {
+			i = slices.IndexFunc(docs, func(d *userDoc) bool { return d.PublicKey == "" })
+		}
+	}
+	if i < 0 {
+		return nil, "", fmt.Errorf("a chave guardada neste computador é de outra conta; para entrar com esta, restaure o backup dela")
+	}
+	doc := docs[i]
+	if doc.PublicKey == "" {
+		doc.PublicKey = want
 		doc.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 		_ = s.putUser(doc)
-		priv = newPriv
-		if s.buf != nil {
-			s.buf.Warnf("account", "chave privada regenerada para %s — scrapes antigos não verificam com a nova chave", username)
-		}
-	} else {
-		// confere se pubkey bate
-		want := hex.EncodeToString(priv.Public().(ed25519.PublicKey))
-		if doc.PublicKey != "" && doc.PublicKey != want {
-			return nil, "", fmt.Errorf("chave privada local não corresponde à conta — use import do backup")
-		}
-		if doc.PublicKey == "" {
-			doc.PublicKey = want
-			doc.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-			_ = s.putUser(doc)
-		}
 	}
 
 	user := publicFromDoc(doc)
@@ -747,6 +916,13 @@ func (s *Service) Me() map[string]any {
 		"locked":         !loggedIn,
 		"storage":        s.StorageBackend(),
 	}
+	if loggedIn {
+		out["chave"] = "ok"
+	} else if has {
+		out["chave"] = s.situacaoDaChave()
+	} else if s.chaveSemCadastro() {
+		out["chave"] = "sem_cadastro"
+	}
 	if u := s.Current(); u != nil {
 		out["user"] = u
 		out["signing"] = true
@@ -802,79 +978,104 @@ func (s *Service) ExportBackup() (*Backup, error) {
 	return b, nil
 }
 
-// ImportBackup recupera conta (v1 ou v2) e define nova senha.
+// validaSenha confere a senha de uma conta nova ou restaurada. O bcrypt só aceita 72 bytes.
+func validaSenha(senha string) error {
+	if len(senha) < 6 {
+		return errors.New("senha deve ter pelo menos 6 caracteres")
+	}
+	if len(senha) > 72 {
+		return errors.New("a senha é longa demais: use até 72 caracteres (letras com acento contam como dois)")
+	}
+	return nil
+}
+
+// chaveDoBackup confere a chave do backup. Devolve nil quando o backup não traz chave.
+func chaveDoBackup(b *Backup) (ed25519.PrivateKey, error) {
+	texto := strings.TrimSpace(b.PrivateKey)
+	if texto == "" {
+		return nil, nil
+	}
+	priv, err := chaveDoTexto(texto)
+	if err != nil {
+		return nil, errors.New("a chave dentro deste backup está danificada; use outra cópia do backup")
+	}
+	if pub := strings.TrimSpace(b.User.PublicKey); pub != "" && !strings.EqualFold(pub, hex.EncodeToString(priv.Public().(ed25519.PublicKey))) {
+		return nil, errors.New("a chave dentro deste backup não é a da conta indicada nele; use outra cópia do backup")
+	}
+	return priv, nil
+}
+
+// ImportBackup recupera conta (v1 ou v2) e define nova senha. Tudo é conferido antes da primeira
+// gravação; a chave que estava no computador, se for outra, fica guardada com a data no nome.
 func (s *Service) ImportBackup(raw json.RawMessage, newPassword string) (*PublicUser, string, error) {
 	if err := s.available(); err != nil {
 		return nil, "", err
 	}
-	if len(newPassword) < 6 {
-		return nil, "", fmt.Errorf("senha deve ter pelo menos 6 caracteres")
+	if err := validaSenha(newPassword); err != nil {
+		return nil, "", err
 	}
 	var backup Backup
 	if err := json.Unmarshal(raw, &backup); err != nil {
 		return nil, "", fmt.Errorf("arquivo de backup inválido")
 	}
-	if backup.User.ID == "" || backup.User.Username == "" {
+	username := strings.ToLower(strings.TrimSpace(backup.User.Username))
+	if backup.User.ID == "" || username == "" {
 		return nil, "", fmt.Errorf("formato de backup inválido: faltam dados do usuário")
+	}
+	// O identificador vira nome de arquivo e endereço no CouchDB.
+	if strings.ContainsAny(backup.User.ID, "/\\?#%:\x00") {
+		return nil, "", fmt.Errorf("formato de backup inválido: identificador do usuário")
+	}
+	priv, err := chaveDoBackup(&backup)
+	if err != nil {
+		return nil, "", err
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcryptCost)
+	if err != nil {
+		return nil, "", err
+	}
+
+	s.trocaMu.Lock()
+	defer s.trocaMu.Unlock()
+	if priv == nil {
+		// Só o formato 1.0, do scraper-server, nunca teve chave. Se o backup diz qual era a chave,
+		// ou se já há uma aqui, criar outra faria a pessoa perder os domínios.
+		tem, err := s.temConta()
+		if err != nil {
+			return nil, "", err
+		}
+		if tem || backup.User.PublicKey != "" {
+			return nil, "", fmt.Errorf("este backup não tem a chave da conta, então não serve para recuperá-la; nada foi mudado. Procure o arquivo salvo com “Baixar backup + chave”")
+		}
+		if _, priv, err = generateKeyPair(); err != nil {
+			return nil, "", err
+		}
 	}
 	if _, err := s.EnsureServerID(); err != nil {
 		return nil, "", err
 	}
 
-	var priv ed25519.PrivateKey
-	var pubHex string
-	if backup.PrivateKey != "" {
-		rawKey, err := hex.DecodeString(strings.TrimSpace(backup.PrivateKey))
-		if err != nil || len(rawKey) != ed25519.PrivateKeySize {
-			return nil, "", fmt.Errorf("privateKey inválida no backup")
-		}
-		priv = ed25519.PrivateKey(rawKey)
-		pubHex = hex.EncodeToString(priv.Public().(ed25519.PublicKey))
-	} else {
-		// v1.0 do scraper-server: gera keypair novo
-		pub, newPriv, err := generateKeyPair()
-		if err != nil {
-			return nil, "", err
-		}
-		priv = newPriv
-		pubHex = hex.EncodeToString(pub)
-	}
-	if err := writePrivateKey(priv); err != nil {
-		return nil, "", err
-	}
-
-	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcryptCost)
-	if err != nil {
-		return nil, "", err
-	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	created := backup.User.CreatedAt
 	if created == "" {
 		created = now
 	}
-	username := strings.ToLower(strings.TrimSpace(backup.User.Username))
 	display := backup.User.DisplayName
 	if display == "" {
 		display = username
 	}
-	docID := "user_" + backup.User.ID
 	doc := userDoc{
-		ID:           docID,
+		ID:           "user_" + backup.User.ID,
 		DocType:      "user",
 		UserID:       backup.User.ID,
 		Username:     username,
 		DisplayName:  display,
 		PasswordHash: string(hash),
-		PublicKey:    pubHex,
+		PublicKey:    hex.EncodeToString(priv.Public().(ed25519.PublicKey)),
 		CreatedAt:    created,
 		UpdatedAt:    now,
 	}
-	if s.useCouch() {
-		if existing, rev, err := s.cdb.GetDoc(usersDB, docID); err == nil && len(existing) > 0 {
-			doc.Rev = rev
-		}
-	}
-	if err := s.putUser(&doc); err != nil {
+	if err := s.trocaConta(&doc, priv); err != nil {
 		return nil, "", err
 	}
 	user := publicFromDoc(&doc)

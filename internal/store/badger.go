@@ -2,19 +2,45 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dgraph-io/badger/v4"
 )
 
+// ErrInUse diz que outro programa não soltou o registro de domínios a tempo.
+var ErrInUse = errors.New("registro de domínios em uso por outro programa")
+
 // lockWait é quanto esperar o programa anterior terminar.
 var lockWait = 90 * time.Second
 
+// badgerStore conta com mu para fechar só quando ninguém está lendo ou gravando: o Badger entra
+// em pânico se for fechado no meio de uma leitura.
 type badgerStore struct {
-	db *badger.DB
+	db      *badger.DB
+	mu      sync.RWMutex
+	fechado bool
+}
+
+func (s *badgerStore) usa(fn func() error) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.fechado {
+		return badger.ErrDBClosed
+	}
+	return fn()
+}
+
+func (s *badgerStore) view(fn func(*badger.Txn) error) error {
+	return s.usa(func() error { return s.db.View(fn) })
+}
+
+func (s *badgerStore) update(fn func(*badger.Txn) error) error {
+	return s.usa(func() error { return s.db.Update(fn) })
 }
 
 // OpenBadger abre (ou cria) o registro em path.
@@ -48,23 +74,37 @@ func openBadger(opts badger.Options) (Store, error) {
 		time.Sleep(500 * time.Millisecond)
 		db, err = badger.Open(opts)
 	}
+	if err != nil && strings.Contains(err.Error(), "directory lock") {
+		return nil, fmt.Errorf("%w: %v", ErrInUse, err)
+	}
 	if err != nil {
 		return nil, err
 	}
 	return &badgerStore{db: db}, nil
 }
 
-func (s *badgerStore) Close() error { return s.db.Close() }
+// Sync leva ao disco o que já foi gravado; sem isto, uma queda de energia pode desfazer o final.
+func (s *badgerStore) Sync() error { return s.usa(s.db.Sync) }
+
+func (s *badgerStore) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fechado {
+		return nil
+	}
+	s.fechado = true
+	return s.db.Close()
+}
 
 func (s *badgerStore) PutEvent(domain string, nonce uint64, raw []byte) error {
-	return s.db.Update(func(txn *badger.Txn) error {
+	return s.update(func(txn *badger.Txn) error {
 		return txn.Set([]byte(eventKey(domain, nonce)), raw)
 	})
 }
 
 func (s *badgerStore) GetEvent(domain string, nonce uint64) ([]byte, error) {
 	var out []byte
-	err := s.db.View(func(txn *badger.Txn) error {
+	err := s.view(func(txn *badger.Txn) error {
 		item, err := txn.Get([]byte(eventKey(domain, nonce)))
 		if err == badger.ErrKeyNotFound {
 			return nil
@@ -83,7 +123,7 @@ func (s *badgerStore) GetEvent(domain string, nonce uint64) ([]byte, error) {
 func (s *badgerStore) HasEventHash(hash []byte) (bool, error) {
 	hex := fmt.Sprintf("%x", hash)
 	found := false
-	err := s.db.View(func(txn *badger.Txn) error {
+	err := s.view(func(txn *badger.Txn) error {
 		_, err := txn.Get([]byte(hashKey(hex)))
 		if err == badger.ErrKeyNotFound {
 			return nil
@@ -99,21 +139,21 @@ func (s *badgerStore) HasEventHash(hash []byte) (bool, error) {
 
 func (s *badgerStore) PutEventHash(hash []byte) error {
 	hex := fmt.Sprintf("%x", hash)
-	return s.db.Update(func(txn *badger.Txn) error {
+	return s.update(func(txn *badger.Txn) error {
 		return txn.Set([]byte(hashKey(hex)), []byte{1})
 	})
 }
 
 func (s *badgerStore) PutRejected(hash []byte, reason string) error {
 	hex := fmt.Sprintf("%x", hash)
-	return s.db.Update(func(txn *badger.Txn) error {
+	return s.update(func(txn *badger.Txn) error {
 		return txn.Set([]byte(rejectedKey(hex)), []byte(reason))
 	})
 }
 
 func (s *badgerStore) GetDNS(domain string) (*DNSRecord, error) {
 	var rec *DNSRecord
-	err := s.db.View(func(txn *badger.Txn) error {
+	err := s.view(func(txn *badger.Txn) error {
 		item, err := txn.Get([]byte(dnsKey(domain)))
 		if err == badger.ErrKeyNotFound {
 			return nil
@@ -142,20 +182,20 @@ func (s *badgerStore) PutDNS(domain string, rec *DNSRecord) error {
 	if err != nil {
 		return err
 	}
-	return s.db.Update(func(txn *badger.Txn) error {
+	return s.update(func(txn *badger.Txn) error {
 		return txn.Set([]byte(dnsKey(domain)), raw)
 	})
 }
 
 func (s *badgerStore) DeleteDNS(domain string) error {
-	return s.db.Update(func(txn *badger.Txn) error {
+	return s.update(func(txn *badger.Txn) error {
 		return txn.Delete([]byte(dnsKey(domain)))
 	})
 }
 
 func (s *badgerStore) ListDNS() ([]*DNSRecord, error) {
 	var out []*DNSRecord
-	err := s.db.View(func(txn *badger.Txn) error {
+	err := s.view(func(txn *badger.Txn) error {
 		it := txn.NewIterator(badger.DefaultIteratorOptions)
 		defer it.Close()
 		prefix := []byte("dns/")
@@ -180,7 +220,7 @@ func (s *badgerStore) ListDNS() ([]*DNSRecord, error) {
 
 func (s *badgerStore) GetState(domain string) (*DomainState, error) {
 	var st *DomainState
-	err := s.db.View(func(txn *badger.Txn) error {
+	err := s.view(func(txn *badger.Txn) error {
 		item, err := txn.Get([]byte(stateKey(domain)))
 		if err == badger.ErrKeyNotFound {
 			return nil
@@ -212,24 +252,26 @@ func (s *badgerStore) PutState(domain string, st *DomainState) error {
 	if err != nil {
 		return err
 	}
-	return s.db.Update(func(txn *badger.Txn) error {
+	return s.update(func(txn *badger.Txn) error {
 		return txn.Set([]byte(stateKey(domain)), raw)
 	})
 }
 
 func (s *badgerStore) DeleteState(domain string) error {
-	return s.db.Update(func(txn *badger.Txn) error {
+	return s.update(func(txn *badger.Txn) error {
 		return txn.Delete([]byte(stateKey(domain)))
 	})
 }
 
 func (s *badgerStore) Reset() error {
-	return s.db.DropPrefix([]byte("events/"), []byte("state/"), []byte("dns/"), []byte("meta/"))
+	return s.usa(func() error {
+		return s.db.DropPrefix([]byte("events/"), []byte("state/"), []byte("dns/"), []byte("meta/"))
+	})
 }
 
 func (s *badgerStore) ListAllEvents() ([][]byte, error) {
 	var out [][]byte
-	err := s.db.View(func(txn *badger.Txn) error {
+	err := s.view(func(txn *badger.Txn) error {
 		it := txn.NewIterator(badger.DefaultIteratorOptions)
 		defer it.Close()
 		prefix := []byte("events/")

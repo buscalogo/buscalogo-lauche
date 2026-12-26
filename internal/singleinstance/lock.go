@@ -1,10 +1,14 @@
 package singleinstance
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 )
+
+// ErrInUse diz que outro processo já usa a mesma pasta de dados.
+var ErrInUse = errors.New("outra instância já está usando este home")
 
 // Lock acquires an exclusive lock under home/data/instance.lock.
 // A second process in the same home fails fast (prevents dual Ygg with the same key).

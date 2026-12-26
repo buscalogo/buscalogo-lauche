@@ -21,11 +21,9 @@ func Connect(eng *ledger.Engine) error {
 	if err != nil {
 		return err
 	}
-	if err := eng.LoadPolicy(filepath.Join(data, "politica-dominios.json")); err != nil {
-		return err
-	}
-	go follow(eng)
-	return nil
+	err = eng.LoadPolicy(filepath.Join(data, "politica-dominios.json"))
+	go follow(eng) // mesmo se falhou: a política vale, e a rede traz os registros novos
+	return err
 }
 
 // follow busca os registros novos direto no emissor. Registries de antes da política repassam o

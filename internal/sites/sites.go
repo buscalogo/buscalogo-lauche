@@ -406,6 +406,14 @@ func (m *Manager) serveAgentAPIProxy(w http.ResponseWriter, r *http.Request) {
 		}
 		req.URL.Scheme = target.Scheme
 		req.URL.Host = target.Host
+		if path == "/api/status" {
+			// A extensão só quer saber se o Agent responde; o estado do computador não sai por um site.
+			path = "/api/version"
+		}
+		// A extensão age de dentro da página do site hospedado aqui; a API recusa origens da rede.
+		if o, err := url.Parse(req.Header.Get("Origin")); err == nil && o.Host != "" && strings.EqualFold(o.Host, r.Host) && m.findSite(hostOnly(r.Host)) != nil {
+			req.Header.Del("Origin")
+		}
 		req.URL.Path = path
 		req.Host = target.Host
 		// Remove hop-by-hop headers that confuse o reverse proxy local.
@@ -758,7 +766,7 @@ func (m *Manager) stop() error {
 	m.tlsRunning = false
 	m.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	first := web.fecha(ctx)
 	if err := https.fecha(ctx); err != nil && first == nil {

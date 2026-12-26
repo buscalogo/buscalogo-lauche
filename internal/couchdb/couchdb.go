@@ -520,7 +520,24 @@ func (s *Service) Stop() error {
 	if s.proc == nil {
 		return nil
 	}
-	return s.proc.Stop()
+	err := s.proc.Stop()
+	s.paraEpmd()
+	return err
+}
+
+// paraEpmd encerra o epmd deste CouchDB. O Erlang o solta do grupo de processos, então ele
+// continuava no ar depois que o programa saía.
+func (s *Service) paraEpmd() {
+	root, err := s.ReleaseRoot()
+	if err != nil || root == "" || s.cfg.CouchDB.Mode == "external" {
+		return
+	}
+	bins, _ := filepath.Glob(filepath.Join(root, "erts-*", "bin", "epmd"))
+	for _, bin := range bins {
+		// O script de partida o chama por <raiz>/bin/../erts-X/bin/epmd.
+		rel, _ := filepath.Rel(root, bin)
+		_ = process.KillExistingByBinary(s.buf, "couchdb", root+"/bin/../"+rel)
+	}
 }
 
 func (s *Service) Restart() error {
@@ -580,13 +597,13 @@ func (s *Service) Reachable(client *http.Client) bool {
 	return resp.StatusCode == http.StatusOK
 }
 
-// Info retorna status HTTP do CouchDB e lista de databases.
+// Info retorna status HTTP do CouchDB e lista de databases. A senha não sai daqui: a pessoa a
+// encontra no arquivo credential_file ou gera outra.
 func (s *Service) Info() map[string]any {
 	info := map[string]any{
 		"url":             s.BaseURL(),
 		"reachable":       false,
 		"admin_user":      s.cfg.CouchDB.AdminUser,
-		"admin_password":  s.cfg.CouchDB.AdminPassword,
 		"credential_file": s.credentialFilePath(),
 		"config_file":     s.cfg.Path(),
 	}
